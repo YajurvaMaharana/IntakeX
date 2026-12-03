@@ -40,7 +40,8 @@ import {
   ArrowUpDown,
   SlidersHorizontal,
   MessageSquare,
-  MessageCircle
+  MessageCircle,
+  AlertTriangle
 } from 'lucide-react';
 
 export interface Candidate {
@@ -128,8 +129,8 @@ const INITIAL_CANDIDATES: Candidate[] = [
     notice_period: "60 Days",
     expected_salary: "₹22,00,000",
     summary: "Detail-oriented Senior Financial Analyst with 5 years in corporate finance, budgeting, and statutory compliance.",
-    confidence: 92,
-    missing_fields: [],
+    confidence: 78, // Low confidence example
+    missing_fields: ["linkedin", "notice_period"],
     parsed_at: "2026-03-02T14:15:00Z",
     original_filename: "amit_verma_cv.docx",
     status: "New",
@@ -192,6 +193,53 @@ export default function App() {
   };
 
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
+
+  // Duplicate Check Modal State
+  const [pendingCandidate, setPendingCandidate] = useState<Candidate | null>(null);
+  const [duplicateMatch, setDuplicateMatch] = useState<Candidate | null>(null);
+
+  const handleAttemptAddCandidate = (newCandidate: Candidate) => {
+    // Check if email or phone already exists
+    const duplicate = candidates.find(c => {
+      const emailMatch = newCandidate.email && c.email && c.email.toLowerCase() === newCandidate.email.toLowerCase();
+      const phoneMatch = newCandidate.phone && c.phone && c.phone.replace(/[^0-9]/g, '') === newCandidate.phone.replace(/[^0-9]/g, '');
+      return emailMatch || phoneMatch;
+    });
+
+    if (duplicate) {
+      setPendingCandidate(newCandidate);
+      setDuplicateMatch(duplicate);
+    } else {
+      setCandidates(prev => [{ ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '' }, ...prev]);
+      showToast(`Successfully saved ${newCandidate.full_name || 'Candidate'} to vault!`);
+      setActiveTab('all');
+    }
+  };
+
+  const handleMergeDuplicate = () => {
+    if (!pendingCandidate || !duplicateMatch) return;
+    setCandidates(prev => prev.map(c => {
+      if (c.id === duplicateMatch.id) {
+        return {
+          ...c,
+          ...pendingCandidate,
+          id: c.id, // keep existing id
+          notes: c.notes || pendingCandidate.notes
+        };
+      }
+      return c;
+    }));
+    showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
+    setPendingCandidate(null);
+    setDuplicateMatch(null);
+    setActiveTab('all');
+  };
+
+  const handleSkipDuplicate = () => {
+    showToast(`Skipped duplicate candidate.`);
+    setPendingCandidate(null);
+    setDuplicateMatch(null);
+  };
 
   const handleUpdateCandidate = (updated: Candidate) => {
     setCandidates(prev => prev.map(c => c.id === updated.id ? updated : c));
@@ -290,16 +338,13 @@ export default function App() {
           )}
           {activeTab === 'add' && (
             <AddCandidateView 
-              onCandidateAdded={(c) => {
-                setCandidates(prev => [{ ...c, status: 'New', notes: '' }, ...prev]);
-                showToast(`Successfully saved ${c.full_name || 'Candidate'} to vault!`);
-                setActiveTab('all');
-              }} 
+              onCandidateAdded={handleAttemptAddCandidate} 
             />
           )}
           {activeTab === 'bulk' && (
             <BulkUploadView 
               onCandidatesAdded={(newCands) => {
+                // Add without duplicate blocking for bulk or handle gracefully
                 const formatted = newCands.map(c => ({ ...c, status: 'New', notes: '' }));
                 setCandidates(prev => [...formatted, ...prev]);
                 showToast(`Successfully bulk imported ${newCands.length} candidates!`);
@@ -320,7 +365,36 @@ export default function App() {
         </div>
       </main>
 
-      {/* Comprehensive Candidate Profile Modal */}
+      {/* Duplicate Warning Modal */}
+      {pendingCandidate && duplicateMatch && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-scale-up border border-slate-200">
+            <div className="flex items-center space-x-3 text-amber-600">
+              <AlertTriangle className="w-7 h-7" />
+              <h3 className="text-lg font-bold text-slate-950">Duplicate Candidate Detected</h3>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              A candidate with the same email (<span className="font-semibold text-slate-800">{pendingCandidate.email}</span>) or phone already exists in TalentVault as <span className="font-bold text-slate-900">{duplicateMatch.full_name}</span>.
+            </p>
+            <div className="flex space-x-3 pt-2">
+              <button
+                onClick={handleSkipDuplicate}
+                className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl text-sm hover:bg-slate-200 transition-all"
+              >
+                Skip
+              </button>
+              <button
+                onClick={handleMergeDuplicate}
+                className="flex-1 px-4 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-sm hover:bg-blue-700 transition-all shadow-md"
+              >
+                Merge Profile
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Candidate Profile Modal */}
       {selectedCandidate && (
         <CandidateProfileModal 
           candidate={selectedCandidate} 
@@ -471,38 +545,48 @@ function DashboardView({
           </div>
 
           <div className="divide-y divide-slate-100">
-            {candidates.slice(0, 5).map(c => (
-              <div key={c.id} className="py-4 flex items-center justify-between hover:bg-slate-50/80 px-3 rounded-xl transition-all">
-                <div className="flex items-center space-x-4">
-                  <div className="w-11 h-11 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-base shadow-xs">
-                    {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
+            {candidates.slice(0, 5).map(c => {
+              const hasIssues = (c.missing_fields && c.missing_fields.length > 0) || c.confidence < 85;
+              return (
+                <div key={c.id} className="py-4 flex items-center justify-between hover:bg-slate-50/80 px-3 rounded-xl transition-all">
+                  <div className="flex items-center space-x-4">
+                    <div className="w-11 h-11 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-base shadow-xs relative">
+                      {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
+                      {hasIssues && (
+                        <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 rounded-full border-2 border-white" title="Low confidence or missing fields"></span>
+                      )}
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-slate-950 flex items-center space-x-2">
+                        <span>{c.full_name || 'Unnamed Candidate'}</span>
+                        {hasIssues && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                            Needs Review
+                          </span>
+                        )}
+                      </h4>
+                      <p className="text-xs text-slate-600 flex items-center space-x-2 mt-0.5">
+                        <span className="font-medium text-slate-800">{c.job_title || 'General Role'}</span>
+                        <span>•</span>
+                        <span>{c.city || 'India'}, {c.country || 'India'}</span>
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-bold text-slate-950">{c.full_name || 'Unnamed Candidate'}</h4>
-                    <p className="text-xs text-slate-600 flex items-center space-x-2 mt-0.5">
-                      <span className="font-medium text-slate-800">{c.job_title || 'General Role'}</span>
-                      <span>•</span>
-                      <span>{c.city || 'India'}, {c.country || 'India'}</span>
-                    </p>
+                  <div className="flex items-center space-x-3">
+                    <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800">
+                      {c.department || 'Other'}
+                    </span>
+                    <button
+                      onClick={() => onViewCandidate(c)}
+                      className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
+                      title="View Profile"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center space-x-3">
-                  <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800">
-                    {c.department || 'Other'}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
-                    {c.status || 'New'}
-                  </span>
-                  <button
-                    onClick={() => onViewCandidate(c)}
-                    className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                    title="View Profile"
-                  >
-                    <Eye className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
@@ -1112,7 +1196,7 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 }
 
 // ----------------------------------------------------------------------
-// ALL CANDIDATES VIEW
+// ALL CANDIDATES VIEW WITH RED BADGES FOR MISSING FIELDS / LOW CONFIDENCE
 // ----------------------------------------------------------------------
 function AllCandidatesView({ 
   candidates, 
@@ -1320,67 +1404,80 @@ function AllCandidatesView({
                   </td>
                 </tr>
               ) : (
-                sorted.map(c => (
-                  <tr key={c.id} className="hover:bg-slate-50/80 transition-all cursor-pointer" onClick={() => onView(c)}>
-                    <td className="py-4 px-6">
-                      <div className="flex items-center space-x-3">
-                        <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0">
-                          {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
+                sorted.map(c => {
+                  const hasIssues = (c.missing_fields && c.missing_fields.length > 0) || c.confidence < 85;
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-50/80 transition-all cursor-pointer" onClick={() => onView(c)}>
+                      <td className="py-4 px-6">
+                        <div className="flex items-center space-x-3">
+                          <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0 relative">
+                            {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
+                            {hasIssues && (
+                              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 rounded-full border-2 border-white" title="Low confidence or missing fields"></span>
+                            )}
+                          </div>
+                          <div>
+                            <div className="font-bold text-slate-950 hover:text-blue-600 transition-colors flex items-center space-x-2">
+                              <span>{c.full_name || 'Unnamed'}</span>
+                              {hasIssues && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                                  Review Needed
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-600">{c.email || 'No email'}</div>
+                          </div>
                         </div>
-                        <div>
-                          <div className="font-bold text-slate-950 hover:text-blue-600 transition-colors">{c.full_name || 'Unnamed'}</div>
-                          <div className="text-xs text-slate-600">{c.email || 'No email'}</div>
+                      </td>
+                      <td className="py-4 px-6">
+                        <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
+                          {c.department || 'Other'}
+                        </span>
+                      </td>
+                      <td className="py-4 px-6 font-semibold text-slate-900">
+                        {c.job_title || 'N/A'}
+                      </td>
+                      <td className="py-4 px-6 text-slate-700">
+                        <div className="flex items-center space-x-1">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                          <span>{c.city || 'India'}</span>
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6">
-                      <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
-                        {c.department || 'Other'}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 font-semibold text-slate-900">
-                      {c.job_title || 'N/A'}
-                    </td>
-                    <td className="py-4 px-6 text-slate-700">
-                      <div className="flex items-center space-x-1">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{c.city || 'India'}</span>
-                      </div>
-                    </td>
-                    <td className="py-4 px-6 text-slate-800 font-medium">
-                      {c.total_experience_years !== null ? `${c.total_experience_years} yrs` : 'N/A'}
-                    </td>
-                    <td className="py-4 px-6" onClick={(e) => e.stopPropagation()}>
-                      <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        (c.status || 'New') === 'Shortlisted' ? 'bg-purple-50 text-purple-700 border border-purple-200' :
-                        (c.status || 'New') === 'Placed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
-                        (c.status || 'New') === 'Contacted' ? 'bg-sky-50 text-sky-700 border border-sky-200' :
-                        (c.status || 'New') === 'Rejected' ? 'bg-red-50 text-red-700 border border-red-200' :
-                        'bg-blue-50 text-blue-700 border border-blue-200'
-                      }`}>
-                        {c.status || 'New'}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end space-x-2">
-                        <button
-                          onClick={() => onView(c)}
-                          className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                          title="View Profile"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => onDelete(c.id)}
-                          className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-all"
-                          title="Delete Candidate"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="py-4 px-6 text-slate-800 font-medium">
+                        {c.total_experience_years !== null ? `${c.total_experience_years} yrs` : 'N/A'}
+                      </td>
+                      <td className="py-4 px-6" onClick={(e) => e.stopPropagation()}>
+                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
+                          (c.status || 'New') === 'Shortlisted' ? 'bg-purple-50 text-purple-700 border border-purple-200' :
+                          (c.status || 'New') === 'Placed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                          (c.status || 'New') === 'Contacted' ? 'bg-sky-50 text-sky-700 border border-sky-200' :
+                          (c.status || 'New') === 'Rejected' ? 'bg-red-50 text-red-700 border border-red-200' :
+                          'bg-blue-50 text-blue-700 border border-blue-200'
+                        }`}>
+                          {c.status || 'New'}
+                        </span>
+                      </td>
+                      <td className="py-4 px-6 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end space-x-2">
+                          <button
+                            onClick={() => onView(c)}
+                            className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
+                            title="View Profile"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => onDelete(c.id)}
+                            className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-all"
+                            title="Delete Candidate"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1391,7 +1488,7 @@ function AllCandidatesView({
 }
 
 // ----------------------------------------------------------------------
-// CANDIDATE PROFILE MODAL (FULL PROFILE PAGE & RESUME VIEWER)
+// CANDIDATE PROFILE MODAL
 // ----------------------------------------------------------------------
 function CandidateProfileModal({ 
   candidate, 
@@ -1405,6 +1502,8 @@ function CandidateProfileModal({
   const [activeTab, setActiveTab] = useState<'profile' | 'resume' | 'json'>('profile');
   const [status, setStatus] = useState(candidate.status || 'New');
   const [notes, setNotes] = useState(candidate.notes || '');
+
+  const hasIssues = (candidate.missing_fields && candidate.missing_fields.length > 0) || candidate.confidence < 85;
 
   const handleStatusChange = (newStatus: string) => {
     setStatus(newStatus);
@@ -1424,20 +1523,25 @@ function CandidateProfileModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl animate-scale-up">
-        {/* Header */}
         <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between bg-slate-50/70 gap-4">
           <div className="flex items-center space-x-4">
             <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-bold flex items-center justify-center text-2xl shadow-md">
               {candidate.full_name ? candidate.full_name.charAt(0).toUpperCase() : 'U'}
             </div>
             <div>
-              <h3 className="text-2xl font-extrabold text-slate-950">{candidate.full_name || 'Unnamed Candidate'}</h3>
+              <div className="flex items-center space-x-3">
+                <h3 className="text-2xl font-extrabold text-slate-950">{candidate.full_name || 'Unnamed Candidate'}</h3>
+                {hasIssues && (
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200 flex items-center">
+                    <AlertTriangle className="w-3.5 h-3.5 mr-1 text-red-500" /> Review Needed
+                  </span>
+                )}
+              </div>
               <p className="text-sm text-blue-600 font-semibold">{candidate.job_title || 'Role not specified'} • {candidate.current_employer || 'Independent'}</p>
             </div>
           </div>
 
           <div className="flex items-center space-x-3 w-full sm:w-auto justify-between sm:justify-end">
-            {/* Status Dropdown */}
             <div className="flex items-center space-x-2">
               <span className="text-xs font-bold text-slate-500 uppercase">Status:</span>
               <select
@@ -1462,7 +1566,15 @@ function CandidateProfileModal({
           </div>
         </div>
 
-        {/* Subheader Navigation Tabs */}
+        {hasIssues && (
+          <div className="bg-red-50 border-b border-red-200 px-6 py-2.5 text-xs text-red-700 flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
+            <span>
+              <strong>Attention:</strong> This profile has low AI confidence ({candidate.confidence}%) {candidate.missing_fields?.length > 0 ? `and missing fields (${candidate.missing_fields.join(', ')})` : ''}. Please verify details.
+            </span>
+          </div>
+        )}
+
         <div className="px-6 border-b border-slate-200 bg-white flex space-x-6">
           <button
             onClick={() => setActiveTab('profile')}
@@ -1490,11 +1602,9 @@ function CandidateProfileModal({
           </button>
         </div>
 
-        {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 bg-slate-50/50">
           {activeTab === 'profile' && (
             <div className="space-y-6">
-              {/* Quick Communication & Action Bar */}
               <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center space-x-3">
                   <a
@@ -1527,7 +1637,6 @@ function CandidateProfileModal({
                 </div>
               </div>
 
-              {/* AI Summary */}
               {candidate.summary && (
                 <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-2xl p-5 space-y-2 shadow-xs">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-blue-700 flex items-center">
@@ -1537,7 +1646,6 @@ function CandidateProfileModal({
                 </div>
               )}
 
-              {/* Extracted Details Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <InfoCard icon={<Mail className="w-4 h-4" />} label="Email Address" value={candidate.email} />
                 <InfoCard icon={<Phone className="w-4 h-4" />} label="Phone Number" value={candidate.phone} />
@@ -1549,7 +1657,6 @@ function CandidateProfileModal({
                 <InfoCard icon={<DollarSign className="w-4 h-4" />} label="Expected Salary / Notice" value={`${candidate.expected_salary || 'Negotiable'} (${candidate.notice_period || 'Standard'})`} />
               </div>
 
-              {/* Skills & Tools */}
               <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Skills ({candidate.skills?.length || 0})</h4>
                 <div className="flex flex-wrap gap-2">
@@ -1561,7 +1668,6 @@ function CandidateProfileModal({
                 </div>
               </div>
 
-              {/* Recruiter Notes Box */}
               <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center">
                   <MessageSquare className="w-4 h-4 mr-1.5 text-blue-600" /> Recruiter Notes & Comments
@@ -1599,7 +1705,6 @@ function CandidateProfileModal({
           )}
         </div>
 
-        {/* Footer */}
         <div className="p-4 border-t border-slate-200 bg-white flex justify-between items-center">
           <span className="text-xs text-slate-500">Candidate ID: {candidate.id}</span>
           <button
