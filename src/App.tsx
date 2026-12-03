@@ -42,7 +42,8 @@ import {
   MessageSquare,
   MessageCircle,
   AlertTriangle,
-  BarChart3
+  BarChart3,
+  Target
 } from 'lucide-react';
 
 export interface Candidate {
@@ -102,7 +103,7 @@ const INITIAL_CANDIDATES: Candidate[] = [
     summary: "Senior Full Stack Engineer with 6.5+ years of experience designing and scaling microservices and web applications.",
     confidence: 96,
     missing_fields: [],
-    parsed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(), // 2 days ago (New this week)
+    parsed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
     original_filename: "priya_sharma_resume.pdf",
     status: "Shortlisted",
     notes: "Strong technical background. Excellent culture fit for core engineering squad."
@@ -162,7 +163,7 @@ const INITIAL_CANDIDATES: Candidate[] = [
     summary: "Growth Marketing Manager with 7 years scaling user acquisition and retention for high-growth tech brands.",
     confidence: 94,
     missing_fields: [],
-    parsed_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(), // 1 day ago (New this week)
+    parsed_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
     original_filename: "neha_gupta_resume.pdf",
     status: "Shortlisted",
     notes: "Top-tier candidate."
@@ -199,7 +200,7 @@ Languages: English, Hindi, French.`
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
   const [candidates, setCandidates] = useState<Candidate[]>(() => {
     const saved = localStorage.getItem('talentvault_candidates');
     if (saved) {
@@ -212,7 +213,6 @@ export default function App() {
     return INITIAL_CANDIDATES;
   });
 
-  // Filter state passed to All Candidates view when clicking charts/cards
   const [initialFilters, setInitialFilters] = useState<{
     dept?: string;
     city?: string;
@@ -332,6 +332,12 @@ export default function App() {
               label="Bulk Upload"
             />
             <SidebarButton
+              active={activeTab === 'match'}
+              onClick={() => setActiveTab('match')}
+              icon={<Target className="w-5 h-5" />}
+              label="Match Job"
+            />
+            <SidebarButton
               active={activeTab === 'all'}
               onClick={() => { setInitialFilters({}); setActiveTab('all'); }}
               icon={<Users className="w-5 h-5" />}
@@ -360,6 +366,7 @@ export default function App() {
               {activeTab === 'dashboard' && 'Recruitment Dashboard'}
               {activeTab === 'add' && 'Add & Parse New Candidate'}
               {activeTab === 'bulk' && 'Bulk Resume Upload & Parsing'}
+              {activeTab === 'match' && 'AI Job Description Matching'}
               {activeTab === 'all' && 'All Candidate Vault'}
             </h2>
           </div>
@@ -392,6 +399,12 @@ export default function App() {
                 showToast(`Successfully bulk imported ${newCands.length} candidates!`);
                 setActiveTab('all');
               }} 
+            />
+          )}
+          {activeTab === 'match' && (
+            <MatchJobView 
+              candidates={candidates} 
+              onViewCandidate={(c) => setSelectedCandidate(c)} 
             />
           )}
           {activeTab === 'all' && (
@@ -485,7 +498,169 @@ function SidebarButton({
 }
 
 // ----------------------------------------------------------------------
-// DASHBOARD VIEW WITH CLICKABLE CHARTS
+// MATCH JOB VIEW
+// ----------------------------------------------------------------------
+function MatchJobView({ 
+  candidates, 
+  onViewCandidate 
+}: { 
+  candidates: Candidate[]; 
+  onViewCandidate: (c: Candidate) => void; 
+}) {
+  const [jobDescription, setJobDescription] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [matchedResults, setMatchedResults] = useState<{ candidate_id: string; score: number; reason: string }[] | null>(null);
+
+  const sampleJD = `We are looking for a Senior Full Stack Engineer with 5+ years of experience building scalable web applications. 
+Required Skills: React, TypeScript, Node.js, PostgreSQL, AWS, Docker.
+Location: Bengaluru or Remote. Responsibilities include building core architecture, mentoring junior engineers, and leading delivery sprints.`;
+
+  const handleMatch = async () => {
+    if (!jobDescription.trim()) {
+      setError('Please paste a job description first.');
+      return;
+    }
+    if (candidates.length === 0) {
+      setError('No candidates in vault to match against.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const res = await fetch('/api/match-job', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobDescription, candidates })
+      });
+
+      if (!res.ok) {
+        throw new Error('Failed to compute job match from server.');
+      }
+
+      const data = await res.json();
+      setMatchedResults(data);
+    } catch (err: any) {
+      console.error(err);
+      setError(err.message || 'Error occurred during AI job matching.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-8 animate-fade-in">
+      <div className="bg-white rounded-2xl p-6 md:p-8 border border-slate-200 shadow-xs space-y-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-xl font-bold text-slate-950">AI Job Description Matcher</h3>
+            <p className="text-sm text-slate-600 mt-0.5">
+              Paste a job description below. Gemini AI will score every candidate in your vault from 0 to 100 and output the top 10 matches with a one-line reason.
+            </p>
+          </div>
+          <button
+            onClick={() => setJobDescription(sampleJD)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-all"
+          >
+            Load Sample JD
+          </button>
+        </div>
+
+        {error && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center space-x-3 text-sm">
+            <AlertCircle className="w-5 h-5 text-red-500 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <textarea
+          rows={6}
+          value={jobDescription}
+          onChange={(e) => setJobDescription(e.target.value)}
+          placeholder="Paste job description requirements, technical stack, experience, and responsibilities..."
+          className="w-full rounded-xl border border-slate-200 p-4 text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
+        />
+
+        <div className="flex justify-end">
+          <button
+            onClick={handleMatch}
+            disabled={loading}
+            className="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center space-x-2 disabled:opacity-50"
+          >
+            {loading ? (
+              <>
+                <RefreshCw className="w-5 h-5 animate-spin" />
+                <span>Scoring Candidates with Gemini AI...</span>
+              </>
+            ) : (
+              <>
+                <Target className="w-5 h-5" />
+                <span>Score & Rank Top 10 Candidates</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {matchedResults && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <h4 className="text-lg font-bold text-slate-950">Top Matched Candidates ({matchedResults.length})</h4>
+            <span className="text-xs text-slate-500 font-medium">Ranked by Gemini AI</span>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="divide-y divide-slate-100">
+              {matchedResults.map((match, idx) => {
+                const candidate = candidates.find(c => c.id === match.candidate_id);
+                if (!candidate) return null;
+
+                return (
+                  <div key={candidate.id} className="p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 hover:bg-slate-50/80 transition-all">
+                    <div className="flex items-center space-x-4">
+                      <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 font-extrabold flex items-center justify-center text-base shrink-0 shadow-xs">
+                        #{idx + 1}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center space-x-3">
+                          <h5 className="font-bold text-slate-950 text-base">{candidate.full_name}</h5>
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
+                            {candidate.job_title || 'General'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 italic">
+                          <span className="font-semibold text-slate-700">Match Reason:</span> "{match.reason}"
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center space-x-6 w-full md:w-auto justify-between md:justify-end">
+                      <div className="text-right">
+                        <div className="text-xl font-extrabold text-blue-600">{match.score}%</div>
+                        <div className="text-[10px] text-slate-400 font-semibold uppercase">Match Score</div>
+                      </div>
+                      <button
+                        onClick={() => onViewCandidate(candidate)}
+                        className="px-4 py-2 bg-slate-900 text-white font-semibold rounded-xl text-xs shadow-sm hover:bg-slate-800 transition-all flex items-center space-x-1"
+                      >
+                        <Eye className="w-3.5 h-3.5 mr-1" /> View Profile
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------
+// DASHBOARD VIEW
 // ----------------------------------------------------------------------
 function DashboardView({ 
   candidates, 
@@ -497,8 +672,6 @@ function DashboardView({
   onViewCandidate: (c: Candidate) => void;
 }) {
   const totalCount = candidates.length;
-  
-  // Calculate new this week (parsed within last 7 days)
   const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const newThisWeekCount = candidates.filter(c => new Date(c.parsed_at).getTime() >= oneWeekAgo).length;
 
@@ -523,7 +696,6 @@ function DashboardView({
 
   return (
     <div className="space-y-8 animate-fade-in max-w-7xl mx-auto">
-      {/* Hero Banner */}
       <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row justify-between items-start md:items-center">
         <div className="absolute right-0 top-0 translate-x-12 -translate-y-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none"></div>
         <div className="relative z-10 space-y-3 max-w-2xl">
@@ -537,7 +709,6 @@ function DashboardView({
         </div>
       </div>
 
-      {/* Top Metric Cards (Clickable) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         <div onClick={() => onNavigateFilter({})} className="cursor-pointer">
           <MetricCard title="Total Candidates" value={totalCount} icon={<Users className="w-6 h-6 text-blue-600" />} change="All active records" />
@@ -553,9 +724,7 @@ function DashboardView({
         </div>
       </div>
 
-      {/* 4 Clickable Charts Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        {/* By Department */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-lg text-slate-950 flex items-center">
@@ -585,7 +754,6 @@ function DashboardView({
           </div>
         </div>
 
-        {/* By City */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-lg text-slate-950 flex items-center">
@@ -615,7 +783,6 @@ function DashboardView({
           </div>
         </div>
 
-        {/* By Seniority */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-lg text-slate-950 flex items-center">
@@ -645,7 +812,6 @@ function DashboardView({
           </div>
         </div>
 
-        {/* By Status */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-lg text-slate-950 flex items-center">
@@ -1281,7 +1447,7 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 }
 
 // ----------------------------------------------------------------------
-// ALL CANDIDATES VIEW WITH INITIAL FILTER PRE-APPLICATION
+// ALL CANDIDATES VIEW WITH EXPORT CSV BUTTON
 // ----------------------------------------------------------------------
 function AllCandidatesView({ 
   candidates, 
@@ -1360,9 +1526,50 @@ function AllCandidatesView({
     }
   };
 
+  const handleExportCSV = () => {
+    const headers = [
+      "Full Name", "Email", "Phone", "City", "State", "Country", 
+      "Department", "Job Title", "Seniority", "Total Experience (Years)", 
+      "Current Employer", "Skills", "Tools", "Education", "University", 
+      "Expected Salary", "Notice Period", "Status", "Confidence %", "Date Added"
+    ];
+
+    const rows = sorted.map(c => [
+      `"${c.full_name || ''}"`,
+      `"${c.email || ''}"`,
+      `"${c.phone || ''}"`,
+      `"${c.city || ''}"`,
+      `"${c.state || ''}"`,
+      `"${c.country || ''}"`,
+      `"${c.department || ''}"`,
+      `"${c.job_title || ''}"`,
+      `"${c.seniority || ''}"`,
+      c.total_experience_years ?? '',
+      `"${c.current_employer || ''}"`,
+      `"${(c.skills || []).join(', ')}"`,
+      `"${(c.tools || []).join(', ')}"`,
+      `"${c.highest_education || ''}"`,
+      `"${c.university || ''}"`,
+      `"${c.expected_salary || ''}"`,
+      `"${c.notice_period || ''}"`,
+      `"${c.status || 'New'}"`,
+      c.confidence,
+      `"${c.parsed_at ? new Date(c.parsed_at).toLocaleDateString() : ''}"`
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `talentvault_candidates_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto">
-      {/* Active filters banner if any */}
       {(initialFilters.dept || initialFilters.city || initialFilters.seniority || initialFilters.status || initialFilters.newThisWeek) && (
         <div className="bg-blue-50 border border-blue-200 px-5 py-3 rounded-xl flex items-center justify-between text-xs font-semibold text-blue-900">
           <span>Showing filtered results from Dashboard selection.</span>
@@ -1380,6 +1587,7 @@ function AllCandidatesView({
         </div>
       )}
 
+      {/* Toolbar with Export Button */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
           <div className="relative w-full md:w-96">
@@ -1393,7 +1601,7 @@ function AllCandidatesView({
             />
           </div>
 
-          <div className="flex flex-wrap gap-3 w-full md:w-auto">
+          <div className="flex flex-wrap gap-3 w-full md:w-auto items-center">
             <select
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
@@ -1429,6 +1637,16 @@ function AllCandidatesView({
               <option value="ALL">All Statuses</option>
               {allStatuses.map(st => <option key={st} value={st}>{st}</option>)}
             </select>
+
+            {/* Export CSV Button */}
+            <button
+              onClick={handleExportCSV}
+              className="px-4 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-sm shadow-md hover:bg-blue-700 transition-all flex items-center space-x-2"
+              title="Export filtered candidates to CSV/Excel"
+            >
+              <Download className="w-4 h-4" />
+              <span>Export CSV</span>
+            </button>
           </div>
         </div>
 

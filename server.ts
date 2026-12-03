@@ -46,7 +46,7 @@ async function startServer() {
           languages: ["English", "Hindi"],
           notice_period: "30 Days",
           expected_salary: "₹24,00,000",
-          summary: "Results-driven Senior Software Engineer with 5.5+ years of experience building scalable web applications using React, Node.js, and cloud infrastructure. Proven track record of mentoring junior engineers and leading cross-functional delivery.",
+          summary: "Results-driven Senior Software Engineer with 5.5+ years of experience building scalable web applications using React, Node.js, and cloud infrastructure.",
           confidence: 95,
           missing_fields: []
         });
@@ -119,6 +119,70 @@ ${resumeText}`;
     } catch (err: any) {
       console.error('Error parsing resume:', err);
       return res.status(500).json({ error: err.message || 'Failed to parse resume' });
+    }
+  });
+
+  // API endpoint for matching candidates against a job description
+  app.post('/api/match-job', async (req, res) => {
+    try {
+      const { jobDescription, candidates } = req.body;
+      if (!jobDescription || !candidates || !Array.isArray(candidates)) {
+        return res.status(400).json({ error: 'jobDescription and candidates array are required.' });
+      }
+
+      if (!ai) {
+        // Fallback mock matching if GEMINI_API_KEY is not set
+        const scored = candidates.map((c: any, index: number) => ({
+          candidate_id: c.id,
+          score: Math.max(50, 95 - index * 7),
+          reason: `Strong alignment in skills (${c.skills?.slice(0, 3).join(', ')}) and ${c.total_experience_years} years of experience.`
+        })).sort((a: any, b: any) => b.score - a.score).slice(0, 10);
+        return res.json(scored);
+      }
+
+      const prompt = `You are an expert AI Recruitment Assistant.
+Evaluate the following list of candidates against the provided Job Description.
+For every candidate, calculate a match score from 0 to 100 based on skills, experience, seniority, and domain relevance.
+Provide a concise, compelling one-line reason for each match.
+
+Return the result strictly as a valid JSON array of objects with keys: "candidate_id", "score" (number 0-100), and "reason" (string).
+
+JOB DESCRIPTION:
+${jobDescription}
+
+CANDIDATES:
+${JSON.stringify(candidates.map((c: any) => ({
+  id: c.id,
+  full_name: c.full_name,
+  job_title: c.job_title,
+  department: c.department,
+  seniority: c.seniority,
+  total_experience_years: c.total_experience_years,
+  skills: c.skills,
+  summary: c.summary
+})))}
+`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        }
+      });
+
+      const textResponse = response.text;
+      if (!textResponse) {
+        throw new Error('Empty response from Gemini API');
+      }
+
+      const matches = JSON.parse(textResponse);
+      return res.json(matches);
+
+    } catch (err: any) {
+      console.error('Error matching job:', err);
+      return res.status(500).json({ error: err.message || 'Failed to match job description' });
     }
   });
 
