@@ -33,7 +33,10 @@ import {
   Plus,
   Edit3,
   Save,
-  ArrowLeft
+  ArrowLeft,
+  CheckCircle,
+  XCircle,
+  FileSpreadsheet
 } from 'lucide-react';
 
 export interface Candidate {
@@ -62,6 +65,7 @@ export interface Candidate {
   confidence: number;
   missing_fields: string[];
   parsed_at: string;
+  original_filename?: string;
 }
 
 const INITIAL_CANDIDATES: Candidate[] = [
@@ -90,7 +94,8 @@ const INITIAL_CANDIDATES: Candidate[] = [
     summary: "Senior Full Stack Engineer with 6.5+ years of experience designing and scaling microservices and web applications. Passionate about clean code, performance optimization, and team mentoring.",
     confidence: 96,
     missing_fields: [],
-    parsed_at: "2026-03-01T10:30:00Z"
+    parsed_at: "2026-03-01T10:30:00Z",
+    original_filename: "priya_sharma_resume.pdf"
   },
   {
     id: "cand-2",
@@ -117,7 +122,8 @@ const INITIAL_CANDIDATES: Candidate[] = [
     summary: "Detail-oriented Senior Financial Analyst with 5 years in corporate finance, budgeting, and statutory compliance. Expert in SAP FICO and financial forecasting.",
     confidence: 92,
     missing_fields: [],
-    parsed_at: "2026-03-02T14:15:00Z"
+    parsed_at: "2026-03-02T14:15:00Z",
+    original_filename: "amit_verma_cv.docx"
   }
 ];
 
@@ -194,7 +200,7 @@ export default function App() {
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="font-bold text-lg text-slate-900 tracking-tight">TalentVault</h1>
+              <h1 className="font-bold text-lg text-slate-950 tracking-tight">TalentVault</h1>
               <p className="text-xs text-blue-600 font-medium tracking-wide uppercase">Recruit AI Assistant</p>
             </div>
           </div>
@@ -506,7 +512,6 @@ function MetricCard({ title, value, icon, change }: { title: string; value: stri
 // ADD CANDIDATE VIEW WITH EDITABLE PREVIEW
 // ----------------------------------------------------------------------
 function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidate) => void }) {
-  // Form input state
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -517,8 +522,6 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Editable preview state
   const [previewData, setPreviewData] = useState<Candidate | null>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -526,7 +529,6 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
       const file = e.target.files[0];
       setResumeFile(file);
       
-      // Read file as text if txt or mock
       const reader = new FileReader();
       reader.onload = (event) => {
         const content = event.target?.result as string;
@@ -539,7 +541,6 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
   };
 
   const handleParseAndReview = async () => {
-    // Construct comprehensive text combining manual inputs & uploaded resume text
     const combinedText = `
 Candidate Manual Details:
 Full Name: ${fullName || 'Not provided'}
@@ -567,7 +568,6 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
 
       const data = await res.json();
 
-      // Override with manual inputs if provided by the user
       const merged: Candidate = {
         id: `cand-${Date.now()}`,
         full_name: fullName.trim() || data.full_name,
@@ -593,7 +593,8 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
         summary: data.summary || "Experienced professional with proven domain skills.",
         confidence: data.confidence || 95,
         missing_fields: data.missing_fields || [],
-        parsed_at: new Date().toISOString()
+        parsed_at: new Date().toISOString(),
+        original_filename: resumeFile?.name || 'manual_entry.txt'
       };
 
       setPreviewData(merged);
@@ -758,7 +759,6 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
           </div>
         </div>
       ) : (
-        /* Editable Preview Screen */
         <div className="space-y-6 bg-white rounded-2xl p-6 md:p-8 border border-slate-200 shadow-xl">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4">
             <div className="flex items-center space-x-3">
@@ -786,69 +786,18 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <EditField 
-              label="Full Name" 
-              value={previewData.full_name || ''} 
-              onChange={(val) => setPreviewData({...previewData, full_name: val})} 
-            />
-            <EditField 
-              label="Email" 
-              value={previewData.email || ''} 
-              onChange={(val) => setPreviewData({...previewData, email: val})} 
-            />
-            <EditField 
-              label="Phone" 
-              value={previewData.phone || ''} 
-              onChange={(val) => setPreviewData({...previewData, phone: val})} 
-            />
-            <EditField 
-              label="City" 
-              value={previewData.city || ''} 
-              onChange={(val) => setPreviewData({...previewData, city: val})} 
-            />
-            <EditField 
-              label="State" 
-              value={previewData.state || ''} 
-              onChange={(val) => setPreviewData({...previewData, state: val})} 
-            />
-            <EditField 
-              label="Job Title" 
-              value={previewData.job_title || ''} 
-              onChange={(val) => setPreviewData({...previewData, job_title: val})} 
-            />
-            <EditSelect 
-              label="Department" 
-              value={previewData.department || 'Engineering'} 
-              options={["HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other"]}
-              onChange={(val) => setPreviewData({...previewData, department: val})} 
-            />
-            <EditSelect 
-              label="Seniority" 
-              value={previewData.seniority || 'Mid'} 
-              options={["Fresher", "Junior", "Mid", "Senior", "Manager", "Director"]}
-              onChange={(val) => setPreviewData({...previewData, seniority: val})} 
-            />
-            <EditField 
-              label="Total Experience (Years)" 
-              type="number"
-              value={String(previewData.total_experience_years ?? 0)} 
-              onChange={(val) => setPreviewData({...previewData, total_experience_years: parseFloat(val) || 0})} 
-            />
-            <EditField 
-              label="Current Employer" 
-              value={previewData.current_employer || ''} 
-              onChange={(val) => setPreviewData({...previewData, current_employer: val})} 
-            />
-            <EditField 
-              label="Expected Salary" 
-              value={previewData.expected_salary || ''} 
-              onChange={(val) => setPreviewData({...previewData, expected_salary: val})} 
-            />
-            <EditField 
-              label="Notice Period" 
-              value={previewData.notice_period || ''} 
-              onChange={(val) => setPreviewData({...previewData, notice_period: val})} 
-            />
+            <EditField label="Full Name" value={previewData.full_name || ''} onChange={(val) => setPreviewData({...previewData, full_name: val})} />
+            <EditField label="Email" value={previewData.email || ''} onChange={(val) => setPreviewData({...previewData, email: val})} />
+            <EditField label="Phone" value={previewData.phone || ''} onChange={(val) => setPreviewData({...previewData, phone: val})} />
+            <EditField label="City" value={previewData.city || ''} onChange={(val) => setPreviewData({...previewData, city: val})} />
+            <EditField label="State" value={previewData.state || ''} onChange={(val) => setPreviewData({...previewData, state: val})} />
+            <EditField label="Job Title" value={previewData.job_title || ''} onChange={(val) => setPreviewData({...previewData, job_title: val})} />
+            <EditSelect label="Department" value={previewData.department || 'Engineering'} options={["HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other"]} onChange={(val) => setPreviewData({...previewData, department: val})} />
+            <EditSelect label="Seniority" value={previewData.seniority || 'Mid'} options={["Fresher", "Junior", "Mid", "Senior", "Manager", "Director"]} onChange={(val) => setPreviewData({...previewData, seniority: val})} />
+            <EditField label="Total Experience (Years)" type="number" value={String(previewData.total_experience_years ?? 0)} onChange={(val) => setPreviewData({...previewData, total_experience_years: parseFloat(val) || 0})} />
+            <EditField label="Current Employer" value={previewData.current_employer || ''} onChange={(val) => setPreviewData({...previewData, current_employer: val})} />
+            <EditField label="Expected Salary" value={previewData.expected_salary || ''} onChange={(val) => setPreviewData({...previewData, expected_salary: val})} />
+            <EditField label="Notice Period" value={previewData.notice_period || ''} onChange={(val) => setPreviewData({...previewData, notice_period: val})} />
           </div>
 
           <div className="space-y-2">
@@ -908,103 +857,238 @@ function EditSelect({ label, value, options, onChange }: { label: string; value:
 }
 
 // ----------------------------------------------------------------------
-// BULK UPLOAD VIEW
+// BULK UPLOAD VIEW WITH DRAG & DROP MULTI-FILE QUEUE & RESULTS TABLE
 // ----------------------------------------------------------------------
+interface BulkItem {
+  id: string;
+  file: File;
+  status: 'pending' | 'processing' | 'success' | 'failed';
+  error?: string;
+  candidate?: Candidate;
+}
+
 function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Candidate[]) => void }) {
-  const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [items, setItems] = useState<BulkItem[]>([]);
+  const [processing, setProcessing] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState(0);
 
-  const handleSimulatedBulkUpload = async () => {
-    setUploading(true);
-    setProgress(15);
-
-    setTimeout(() => setProgress(45), 800);
-    setTimeout(() => setProgress(80), 1600);
-    setTimeout(async () => {
-      setProgress(100);
-      setUploading(false);
-
-      const bulkCandidates: Candidate[] = [
-        {
-          id: `cand-${Date.now()}-1`,
-          full_name: "Vikram Malhotra",
-          email: "vikram.malhotra@example.com",
-          phone: "+919822334455",
-          linkedin: "https://linkedin.com/in/vikram-malhotra",
-          city: "Delhi",
-          state: "Delhi",
-          country: "India",
-          department: "Sales",
-          job_title: "Enterprise Account Executive",
-          seniority: "Senior",
-          total_experience_years: 6.0,
-          current_employer: "Salesforce India",
-          skills: ["B2B Sales", "Enterprise SaaS", "Negotiation", "CRM", "Pipeline Management"],
-          tools: ["Salesforce CRM", "HubSpot", "LinkedIn Sales Navigator"],
-          certifications: ["Salesforce Certified Administrator"],
-          highest_education: "MBA in Sales & Marketing",
-          university: "FMS Delhi",
-          languages: ["English", "Hindi"],
-          notice_period: "30 Days",
-          expected_salary: "₹30,00,000",
-          summary: "Top-performing Enterprise Account Executive with 6 years closing high-value SaaS contracts across the Indian market.",
-          confidence: 94,
-          missing_fields: [],
-          parsed_at: new Date().toISOString()
-        }
-      ];
-
-      onCandidatesAdded(bulkCandidates);
-    }, 2400);
+  const handleFilesSelected = (files: FileList | File[]) => {
+    const newItems: BulkItem[] = Array.from(files).map((file, idx) => ({
+      id: `bulk-${Date.now()}-${idx}`,
+      file,
+      status: 'pending'
+    }));
+    setItems(prev => [...prev, ...newItems]);
   };
 
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleFilesSelected(e.dataTransfer.files);
+    }
+  };
+
+  const startBatchProcessing = async () => {
+    if (items.length === 0 || processing) return;
+
+    setProcessing(true);
+    const updatedItems = [...items];
+    const successfullyParsed: Candidate[] = [];
+
+    for (let i = 0; i < updatedItems.length; i++) {
+      if (updatedItems[i].status === 'success') continue;
+
+      setCurrentIndex(i);
+      updatedItems[i].status = 'processing';
+      setItems([...updatedItems]);
+
+      try {
+        // Read file text or generate content based on file
+        const file = updatedItems[i].file;
+        let fileText = '';
+        
+        try {
+          fileText = await file.text();
+        } catch (err) {
+          fileText = `Resume file: ${file.name}`;
+        }
+
+        const res = await fetch('/api/parse-resume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resumeText: fileText || `Resume for ${file.name}` })
+        });
+
+        if (!res.ok) {
+          throw new Error('Server parsing failed');
+        }
+
+        const data = await res.json();
+        const candidate: Candidate = {
+          id: `cand-${Date.now()}-${i}`,
+          ...data,
+          parsed_at: new Date().toISOString(),
+          original_filename: file.name
+        };
+
+        updatedItems[i].status = 'success';
+        updatedItems[i].candidate = candidate;
+        successfullyParsed.push(candidate);
+      } catch (err: any) {
+        updatedItems[i].status = 'failed';
+        updatedItems[i].error = err.message || 'Parsing error';
+      }
+
+      setItems([...updatedItems]);
+    }
+
+    setProcessing(false);
+
+    if (successfullyParsed.length > 0) {
+      onCandidatesAdded(successfullyParsed);
+    }
+  };
+
+  const successCount = items.filter(i => i.status === 'success').length;
+  const failedCount = items.filter(i => i.status === 'failed').length;
+  const progressPercent = items.length > 0 ? Math.round(((currentIndex + (items[currentIndex]?.status === 'success' || items[currentIndex]?.status === 'failed' ? 1 : 0)) / items.length) * 100) : 0;
+
   return (
-    <div className="max-w-4xl mx-auto space-y-8 animate-fade-in">
-      <div className="bg-white rounded-2xl p-8 border border-slate-200 shadow-xs text-center space-y-6">
+    <div className="max-w-5xl mx-auto space-y-8 animate-fade-in">
+      {/* Upload Dropzone */}
+      <div className="bg-white rounded-2xl p-8 border border-slate-200 shadow-xs space-y-6">
         <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto shadow-xs">
           <UploadCloud className="w-8 h-8" />
         </div>
-        <div className="max-w-md mx-auto space-y-2">
+        <div className="max-w-md mx-auto text-center space-y-2">
           <h3 className="text-xl font-bold text-slate-950">Bulk Resume Batch Import</h3>
           <p className="text-sm text-slate-600">
-            Upload multiple PDF, DOCX, or text resumes. TalentVault AI automatically parses and categorizes all candidates simultaneously.
+            Drag and drop multiple PDF, DOCX, or text resumes at once. Gemini AI processes each file sequentially with live status tracking.
           </p>
         </div>
 
-        <div className="border-2 border-dashed border-slate-200 rounded-2xl p-8 hover:border-blue-400 transition-all bg-slate-50/50 cursor-pointer">
-          <p className="text-sm font-semibold text-slate-800">Drag & drop resume files here, or click to browse</p>
-          <p className="text-xs text-slate-500 mt-1">Supports PDF, DOCX, TXT (Max 25MB per batch)</p>
-          <button
-            onClick={handleSimulatedBulkUpload}
-            disabled={uploading}
-            className="mt-6 px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md hover:bg-blue-700 transition-all inline-flex items-center space-x-2 disabled:opacity-50"
-          >
-            {uploading ? (
-              <>
-                <RefreshCw className="w-5 h-5 animate-spin" />
-                <span>Processing Batch ({progress}%)...</span>
-              </>
-            ) : (
-              <>
-                <Plus className="w-5 h-5" />
-                <span>Select & Parse Sample Batch</span>
-              </>
-            )}
-          </button>
+        <div 
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={handleDrop}
+          className="border-2 border-dashed border-slate-200 rounded-2xl p-8 hover:border-blue-400 transition-all bg-slate-50/50 text-center cursor-pointer"
+        >
+          <input
+            type="file"
+            multiple
+            accept=".pdf,.docx,.doc,.txt"
+            onChange={(e) => e.target.files && handleFilesSelected(e.target.files)}
+            className="hidden"
+            id="bulk-file-input"
+          />
+          <label htmlFor="bulk-file-input" className="cursor-pointer">
+            <span className="text-sm font-semibold text-blue-600 hover:underline">Choose multiple files</span>
+            <span className="text-sm text-slate-600"> or drag and drop here</span>
+          </label>
+          <p className="text-xs text-slate-500 mt-1">Supports PDF, DOCX, TXT</p>
+
+          {items.length > 0 && !processing && (
+            <div className="mt-6">
+              <button
+                onClick={startBatchProcessing}
+                className="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md hover:bg-blue-700 transition-all inline-flex items-center space-x-2"
+              >
+                <Sparkles className="w-5 h-5" />
+                <span>Process {items.length} Resumes with Gemini AI</span>
+              </button>
+            </div>
+          )}
         </div>
 
-        {uploading && (
-          <div className="space-y-2 max-w-md mx-auto pt-4">
-            <div className="flex justify-between text-xs font-semibold text-slate-700">
-              <span>Parsing batch queue...</span>
-              <span>{progress}%</span>
+        {/* Progress Bar during processing */}
+        {processing && (
+          <div className="space-y-2 pt-2">
+            <div className="flex justify-between text-xs font-bold text-slate-700">
+              <span>Processing file {currentIndex + 1} of {items.length}...</span>
+              <span>{progressPercent}%</span>
             </div>
-            <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-              <div className="h-full bg-blue-600 rounded-full transition-all duration-300" style={{ width: `${progress}%` }}></div>
+            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+              <div className="h-full bg-blue-600 rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
             </div>
           </div>
         )}
       </div>
+
+      {/* Results Table per File */}
+      {items.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden space-y-4">
+          <div className="p-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+            <div>
+              <h4 className="font-bold text-slate-950">Batch Processing Queue ({items.length})</h4>
+              <p className="text-xs text-slate-600">
+                {successCount} Successful • {failedCount} Failed • {items.length - successCount - failedCount} Pending
+              </p>
+            </div>
+            {!processing && successCount < items.length && (
+              <button
+                onClick={startBatchProcessing}
+                className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl shadow-sm hover:bg-blue-700 transition-all"
+              >
+                Start / Resume Processing
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50/50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                  <th className="py-3.5 px-6">File Name</th>
+                  <th className="py-3.5 px-6">Extracted Candidate</th>
+                  <th className="py-3.5 px-6">Department</th>
+                  <th className="py-3.5 px-6">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {items.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50/80 transition-all">
+                    <td className="py-3.5 px-6 font-medium text-slate-900 flex items-center space-x-2">
+                      <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span>{item.file.name}</span>
+                    </td>
+                    <td className="py-3.5 px-6 text-slate-700 font-semibold">
+                      {item.candidate?.full_name || (item.status === 'success' ? 'Parsed Successfully' : '—')}
+                    </td>
+                    <td className="py-3.5 px-6 text-slate-600">
+                      {item.candidate?.department ? (
+                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
+                          {item.candidate.department}
+                        </span>
+                      ) : '—'}
+                    </td>
+                    <td className="py-3.5 px-6">
+                      {item.status === 'pending' && (
+                        <span className="inline-flex items-center text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
+                          Pending
+                        </span>
+                      )}
+                      {item.status === 'processing' && (
+                        <span className="inline-flex items-center text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full animate-pulse">
+                          <RefreshCw className="w-3 h-3 mr-1 animate-spin" /> Processing
+                        </span>
+                      )}
+                      {item.status === 'success' && (
+                        <span className="inline-flex items-center text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                          <CheckCircle className="w-3.5 h-3.5 mr-1" /> Success ({item.candidate?.confidence}% Conf.)
+                        </span>
+                      )}
+                      {item.status === 'failed' && (
+                        <span className="inline-flex items-center text-xs font-semibold text-red-700 bg-red-50 px-2.5 py-1 rounded-full border border-red-200">
+                          <XCircle className="w-3.5 h-3.5 mr-1" /> Failed ({item.error})
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
