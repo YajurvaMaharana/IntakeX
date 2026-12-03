@@ -41,7 +41,8 @@ import {
   SlidersHorizontal,
   MessageSquare,
   MessageCircle,
-  AlertTriangle
+  AlertTriangle,
+  BarChart3
 } from 'lucide-react';
 
 export interface Candidate {
@@ -101,7 +102,7 @@ const INITIAL_CANDIDATES: Candidate[] = [
     summary: "Senior Full Stack Engineer with 6.5+ years of experience designing and scaling microservices and web applications.",
     confidence: 96,
     missing_fields: [],
-    parsed_at: "2026-03-01T10:30:00Z",
+    parsed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(), // 2 days ago (New this week)
     original_filename: "priya_sharma_resume.pdf",
     status: "Shortlisted",
     notes: "Strong technical background. Excellent culture fit for core engineering squad."
@@ -129,12 +130,42 @@ const INITIAL_CANDIDATES: Candidate[] = [
     notice_period: "60 Days",
     expected_salary: "₹22,00,000",
     summary: "Detail-oriented Senior Financial Analyst with 5 years in corporate finance, budgeting, and statutory compliance.",
-    confidence: 78, // Low confidence example
+    confidence: 78,
     missing_fields: ["linkedin", "notice_period"],
-    parsed_at: "2026-03-02T14:15:00Z",
+    parsed_at: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
     original_filename: "amit_verma_cv.docx",
     status: "New",
     notes: "Awaiting notice period confirmation."
+  },
+  {
+    id: "cand-3",
+    full_name: "Neha Gupta",
+    email: "neha.gupta@example.com",
+    phone: "+919988776655",
+    linkedin: "https://linkedin.com/in/neha-gupta",
+    city: "Gurugram",
+    state: "Haryana",
+    country: "India",
+    department: "Marketing",
+    job_title: "Growth Marketing Manager",
+    seniority: "Manager",
+    total_experience_years: 7.0,
+    current_employer: "Zomato",
+    skills: ["Digital Marketing", "SEO", "SEM", "Performance Marketing", "Google Analytics", "Content Strategy"],
+    tools: ["Google Ads", "Meta Ads Manager", "HubSpot", "Looker Studio"],
+    certifications: ["Google Analytics Certified"],
+    highest_education: "MBA in Marketing",
+    university: "MDI Gurgaon",
+    languages: ["English", "Hindi"],
+    notice_period: "45 Days",
+    expected_salary: "₹32,00,000",
+    summary: "Growth Marketing Manager with 7 years scaling user acquisition and retention for high-growth tech brands.",
+    confidence: 94,
+    missing_fields: [],
+    parsed_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(), // 1 day ago (New this week)
+    original_filename: "neha_gupta_resume.pdf",
+    status: "Shortlisted",
+    notes: "Top-tier candidate."
   }
 ];
 
@@ -181,6 +212,15 @@ export default function App() {
     return INITIAL_CANDIDATES;
   });
 
+  // Filter state passed to All Candidates view when clicking charts/cards
+  const [initialFilters, setInitialFilters] = useState<{
+    dept?: string;
+    city?: string;
+    seniority?: string;
+    status?: string;
+    newThisWeek?: boolean;
+  }>({});
+
   useEffect(() => {
     localStorage.setItem('talentvault_candidates', JSON.stringify(candidates));
   }, [candidates]);
@@ -194,12 +234,10 @@ export default function App() {
 
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
 
-  // Duplicate Check Modal State
   const [pendingCandidate, setPendingCandidate] = useState<Candidate | null>(null);
   const [duplicateMatch, setDuplicateMatch] = useState<Candidate | null>(null);
 
   const handleAttemptAddCandidate = (newCandidate: Candidate) => {
-    // Check if email or phone already exists
     const duplicate = candidates.find(c => {
       const emailMatch = newCandidate.email && c.email && c.email.toLowerCase() === newCandidate.email.toLowerCase();
       const phoneMatch = newCandidate.phone && c.phone && c.phone.replace(/[^0-9]/g, '') === newCandidate.phone.replace(/[^0-9]/g, '');
@@ -223,7 +261,7 @@ export default function App() {
         return {
           ...c,
           ...pendingCandidate,
-          id: c.id, // keep existing id
+          id: c.id,
           notes: c.notes || pendingCandidate.notes
         };
       }
@@ -245,6 +283,11 @@ export default function App() {
     setCandidates(prev => prev.map(c => c.id === updated.id ? updated : c));
     setSelectedCandidate(updated);
     showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
+  };
+
+  const handleNavigateWithFilter = (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => {
+    setInitialFilters(filter);
+    setActiveTab('all');
   };
 
   return (
@@ -272,7 +315,7 @@ export default function App() {
           <nav className="p-4 space-y-1.5">
             <SidebarButton
               active={activeTab === 'dashboard'}
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => { setInitialFilters({}); setActiveTab('dashboard'); }}
               icon={<LayoutDashboard className="w-5 h-5" />}
               label="Dashboard"
             />
@@ -290,7 +333,7 @@ export default function App() {
             />
             <SidebarButton
               active={activeTab === 'all'}
-              onClick={() => setActiveTab('all')}
+              onClick={() => { setInitialFilters({}); setActiveTab('all'); }}
               icon={<Users className="w-5 h-5" />}
               label="All Candidates"
               badge={candidates.length}
@@ -332,7 +375,7 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardView 
               candidates={candidates} 
-              onNavigate={(tab) => setActiveTab(tab)} 
+              onNavigateFilter={handleNavigateWithFilter}
               onViewCandidate={(c) => setSelectedCandidate(c)} 
             />
           )}
@@ -344,7 +387,6 @@ export default function App() {
           {activeTab === 'bulk' && (
             <BulkUploadView 
               onCandidatesAdded={(newCands) => {
-                // Add without duplicate blocking for bulk or handle gracefully
                 const formatted = newCands.map(c => ({ ...c, status: 'New', notes: '' }));
                 setCandidates(prev => [...formatted, ...prev]);
                 showToast(`Successfully bulk imported ${newCands.length} candidates!`);
@@ -355,6 +397,7 @@ export default function App() {
           {activeTab === 'all' && (
             <AllCandidatesView 
               candidates={candidates} 
+              initialFilters={initialFilters}
               onDelete={(id) => {
                 setCandidates(prev => prev.filter(c => c.id !== id));
                 showToast('Candidate deleted from vault.');
@@ -365,7 +408,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* Duplicate Warning Modal */}
       {pendingCandidate && duplicateMatch && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-scale-up border border-slate-200">
@@ -394,7 +436,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Candidate Profile Modal */}
       {selectedCandidate && (
         <CandidateProfileModal 
           candidate={selectedCandidate} 
@@ -444,145 +485,189 @@ function SidebarButton({
 }
 
 // ----------------------------------------------------------------------
-// DASHBOARD VIEW
+// DASHBOARD VIEW WITH CLICKABLE CHARTS
 // ----------------------------------------------------------------------
 function DashboardView({ 
   candidates, 
-  onNavigate,
+  onNavigateFilter,
   onViewCandidate 
 }: { 
   candidates: Candidate[]; 
-  onNavigate: (tab: 'dashboard' | 'add' | 'bulk' | 'all') => void;
+  onNavigateFilter: (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => void;
   onViewCandidate: (c: Candidate) => void;
 }) {
   const totalCount = candidates.length;
-  const avgExp = totalCount > 0 
-    ? (candidates.reduce((acc, c) => acc + (c.total_experience_years || 0), 0) / totalCount).toFixed(1) 
-    : '0';
+  
+  // Calculate new this week (parsed within last 7 days)
+  const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const newThisWeekCount = candidates.filter(c => new Date(c.parsed_at).getTime() >= oneWeekAgo).length;
 
   const deptCounts: Record<string, number> = {};
+  const cityCounts: Record<string, number> = {};
+  const seniorityCounts: Record<string, number> = {};
+  const statusCounts: Record<string, number> = {};
+
   candidates.forEach(c => {
     const dept = c.department || 'Other';
     deptCounts[dept] = (deptCounts[dept] || 0) + 1;
+
+    const city = c.city || 'India';
+    cityCounts[city] = (cityCounts[city] || 0) + 1;
+
+    const sen = c.seniority || 'Mid';
+    seniorityCounts[sen] = (seniorityCounts[sen] || 0) + 1;
+
+    const st = c.status || 'New';
+    statusCounts[st] = (statusCounts[st] || 0) + 1;
   });
 
   return (
     <div className="space-y-8 animate-fade-in max-w-7xl mx-auto">
+      {/* Hero Banner */}
       <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row justify-between items-start md:items-center">
         <div className="absolute right-0 top-0 translate-x-12 -translate-y-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none"></div>
         <div className="relative z-10 space-y-3 max-w-2xl">
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-white/25 text-white backdrop-blur-md">
             <Sparkles className="w-3.5 h-3.5 mr-1.5" /> Indian Recruitment Assistant
           </span>
-          <h2 className="text-3xl font-extrabold tracking-tight">Welcome to TalentVault</h2>
+          <h2 className="text-3xl font-extrabold tracking-tight">TalentVault Executive Dashboard</h2>
           <p className="text-blue-100 text-base leading-relaxed">
-            Effortlessly parse resumes, review candidate profiles, and manage communication across your talent pipeline.
+            Click any metric card or chart breakdown below to instantly filter and review candidates across your pipeline.
           </p>
         </div>
-        <div className="mt-6 md:mt-0 relative z-10 flex space-x-3">
-          <button
-            onClick={() => onNavigate('add')}
-            className="px-5 py-3 bg-white text-blue-700 font-semibold rounded-xl shadow-md hover:bg-blue-50 transition-all flex items-center space-x-2"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Add Candidate</span>
-          </button>
-          <button
-            onClick={() => onNavigate('bulk')}
-            className="px-5 py-3 bg-blue-500/30 text-white border border-white/30 font-semibold rounded-xl hover:bg-blue-500/40 transition-all flex items-center space-x-2 backdrop-blur-md"
-          >
-            <UploadCloud className="w-4 h-4" />
-            <span>Bulk Upload</span>
-          </button>
+      </div>
+
+      {/* Top Metric Cards (Clickable) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div onClick={() => onNavigateFilter({})} className="cursor-pointer">
+          <MetricCard title="Total Candidates" value={totalCount} icon={<Users className="w-6 h-6 text-blue-600" />} change="All active records" />
+        </div>
+        <div onClick={() => onNavigateFilter({ newThisWeek: true })} className="cursor-pointer">
+          <MetricCard title="New This Week" value={newThisWeekCount} icon={<TrendingUp className="w-6 h-6 text-emerald-600" />} change="Added past 7 days" />
+        </div>
+        <div onClick={() => onNavigateFilter({ status: 'Shortlisted' })} className="cursor-pointer">
+          <MetricCard title="Shortlisted" value={statusCounts['Shortlisted'] || 0} icon={<CheckCircle2 className="w-6 h-6 text-purple-600" />} change="Ready for interview" />
+        </div>
+        <div onClick={() => onNavigateFilter({ status: 'Placed' })} className="cursor-pointer">
+          <MetricCard title="Placed Candidates" value={statusCounts['Placed'] || 0} icon={<Award className="w-6 h-6 text-amber-600" />} change="Successfully hired" />
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <MetricCard title="Total Candidates" value={totalCount} icon={<Users className="w-6 h-6 text-blue-600" />} change="+12% this month" />
-        <MetricCard title="Departments Active" value={Object.keys(deptCounts).length} icon={<Building2 className="w-6 h-6 text-indigo-600" />} change="All verticals" />
-        <MetricCard title="Avg Experience" value={`${avgExp} yrs`} icon={<Briefcase className="w-6 h-6 text-sky-600" />} change="Senior & Mid weighted" />
-        <MetricCard title="Parsing Accuracy" value="95.4%" icon={<ShieldCheck className="w-6 h-6 text-emerald-600" />} change="Gemini AI verified" />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      {/* 4 Clickable Charts Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+        {/* By Department */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950">Department Breakdown</h3>
-            <span className="text-xs text-slate-600 font-medium">Distribution</span>
+            <h3 className="font-bold text-lg text-slate-950 flex items-center">
+              <BarChart3 className="w-5 h-5 mr-2 text-blue-600" /> Candidates by Department
+            </h3>
+            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
           </div>
           <div className="space-y-4">
-            {Object.entries(deptCounts).length === 0 ? (
-              <p className="text-sm text-slate-600">No candidates found.</p>
-            ) : (
-              Object.entries(deptCounts).map(([dept, count]) => {
-                const percentage = Math.round((count / totalCount) * 100);
-                return (
-                  <div key={dept} className="space-y-1.5">
-                    <div className="flex justify-between text-sm">
-                      <span className="font-medium text-slate-800">{dept}</span>
-                      <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-blue-600 rounded-full" style={{ width: `${percentage}%` }}></div>
-                    </div>
+            {Object.entries(deptCounts).map(([dept, count]) => {
+              const percentage = Math.round((count / totalCount) * 100);
+              return (
+                <div 
+                  key={dept} 
+                  onClick={() => onNavigateFilter({ dept })}
+                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-blue-50/50 transition-all"
+                >
+                  <div className="flex justify-between text-sm">
+                    <span className="font-semibold text-slate-800 group-hover:text-blue-600 transition-colors">{dept}</span>
+                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
                   </div>
-                );
-              })
-            )}
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-blue-600 rounded-full group-hover:bg-blue-700 transition-colors" style={{ width: `${percentage}%` }}></div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
-        <div className="lg:col-span-2 bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
+        {/* By City */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950">Recent Candidates</h3>
-            <button 
-              onClick={() => onNavigate('all')}
-              className="text-sm text-blue-600 font-semibold hover:text-blue-700 flex items-center space-x-1"
-            >
-              <span>View All</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
+            <h3 className="font-bold text-lg text-slate-950 flex items-center">
+              <MapPin className="w-5 h-5 mr-2 text-indigo-600" /> Candidates by City
+            </h3>
+            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
           </div>
-
-          <div className="divide-y divide-slate-100">
-            {candidates.slice(0, 5).map(c => {
-              const hasIssues = (c.missing_fields && c.missing_fields.length > 0) || c.confidence < 85;
+          <div className="space-y-4">
+            {Object.entries(cityCounts).map(([city, count]) => {
+              const percentage = Math.round((count / totalCount) * 100);
               return (
-                <div key={c.id} className="py-4 flex items-center justify-between hover:bg-slate-50/80 px-3 rounded-xl transition-all">
-                  <div className="flex items-center space-x-4">
-                    <div className="w-11 h-11 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-base shadow-xs relative">
-                      {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
-                      {hasIssues && (
-                        <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 rounded-full border-2 border-white" title="Low confidence or missing fields"></span>
-                      )}
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-slate-950 flex items-center space-x-2">
-                        <span>{c.full_name || 'Unnamed Candidate'}</span>
-                        {hasIssues && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
-                            Needs Review
-                          </span>
-                        )}
-                      </h4>
-                      <p className="text-xs text-slate-600 flex items-center space-x-2 mt-0.5">
-                        <span className="font-medium text-slate-800">{c.job_title || 'General Role'}</span>
-                        <span>•</span>
-                        <span>{c.city || 'India'}, {c.country || 'India'}</span>
-                      </p>
-                    </div>
+                <div 
+                  key={city} 
+                  onClick={() => onNavigateFilter({ city })}
+                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-indigo-50/50 transition-all"
+                >
+                  <div className="flex justify-between text-sm">
+                    <span className="font-semibold text-slate-800 group-hover:text-indigo-600 transition-colors">{city}</span>
+                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
                   </div>
-                  <div className="flex items-center space-x-3">
-                    <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800">
-                      {c.department || 'Other'}
-                    </span>
-                    <button
-                      onClick={() => onViewCandidate(c)}
-                      className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                      title="View Profile"
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-indigo-600 rounded-full group-hover:bg-indigo-700 transition-colors" style={{ width: `${percentage}%` }}></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* By Seniority */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-lg text-slate-950 flex items-center">
+              <Briefcase className="w-5 h-5 mr-2 text-sky-600" /> Candidates by Seniority
+            </h3>
+            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+          </div>
+          <div className="space-y-4">
+            {Object.entries(seniorityCounts).map(([seniority, count]) => {
+              const percentage = Math.round((count / totalCount) * 100);
+              return (
+                <div 
+                  key={seniority} 
+                  onClick={() => onNavigateFilter({ seniority })}
+                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-sky-50/50 transition-all"
+                >
+                  <div className="flex justify-between text-sm">
+                    <span className="font-semibold text-slate-800 group-hover:text-sky-600 transition-colors">{seniority}</span>
+                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-sky-500 rounded-full group-hover:bg-sky-600 transition-colors" style={{ width: `${percentage}%` }}></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* By Status */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-lg text-slate-950 flex items-center">
+              <ShieldCheck className="w-5 h-5 mr-2 text-emerald-600" /> Candidates by Status
+            </h3>
+            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+          </div>
+          <div className="space-y-4">
+            {Object.entries(statusCounts).map(([status, count]) => {
+              const percentage = Math.round((count / totalCount) * 100);
+              return (
+                <div 
+                  key={status} 
+                  onClick={() => onNavigateFilter({ status })}
+                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-emerald-50/50 transition-all"
+                >
+                  <div className="flex justify-between text-sm">
+                    <span className="font-semibold text-slate-800 group-hover:text-emerald-600 transition-colors">{status}</span>
+                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-emerald-500 rounded-full group-hover:bg-emerald-600 transition-colors" style={{ width: `${percentage}%` }}></div>
                   </div>
                 </div>
               );
@@ -596,7 +681,7 @@ function DashboardView({
 
 function MetricCard({ title, value, icon, change }: { title: string; value: string | number; icon: React.ReactNode; change: string }) {
   return (
-    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex flex-col justify-between space-y-4">
+    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex flex-col justify-between space-y-4 hover:border-blue-400 hover:shadow-md transition-all">
       <div className="flex items-center justify-between">
         <span className="text-sm font-medium text-slate-600">{title}</span>
         <div className="p-3 rounded-xl bg-slate-50">{icon}</div>
@@ -1196,22 +1281,24 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 }
 
 // ----------------------------------------------------------------------
-// ALL CANDIDATES VIEW WITH RED BADGES FOR MISSING FIELDS / LOW CONFIDENCE
+// ALL CANDIDATES VIEW WITH INITIAL FILTER PRE-APPLICATION
 // ----------------------------------------------------------------------
 function AllCandidatesView({ 
   candidates, 
+  initialFilters,
   onDelete, 
   onView 
 }: { 
   candidates: Candidate[]; 
+  initialFilters: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean };
   onDelete: (id: string) => void; 
   onView: (c: Candidate) => void; 
 }) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [locationFilter, setLocationFilter] = useState('ALL');
-  const [deptFilter, setDeptFilter] = useState('ALL');
-  const [seniorityFilter, setSeniorityFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [locationFilter, setLocationFilter] = useState(initialFilters.city || 'ALL');
+  const [deptFilter, setDeptFilter] = useState(initialFilters.dept || 'ALL');
+  const [seniorityFilter, setSeniorityFilter] = useState(initialFilters.seniority || 'ALL');
+  const [statusFilter, setStatusFilter] = useState(initialFilters.status || 'ALL');
   const [minExp, setMinExp] = useState(0);
   const [maxExp, setMaxExp] = useState(25);
   const [selectedSkill, setSelectedSkill] = useState('ALL');
@@ -1225,6 +1312,8 @@ function AllCandidatesView({
   const allStatuses = ["New", "Shortlisted", "Contacted", "Placed", "Rejected"];
   const allSkills = Array.from(new Set(candidates.flatMap(c => c.skills || []))) as string[];
 
+  const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
   const filtered = candidates.filter(c => {
     const q = searchQuery.toLowerCase();
     const nameMatch = c.full_name?.toLowerCase().includes(q) || false;
@@ -1237,12 +1326,14 @@ function AllCandidatesView({
     const matchesSen = seniorityFilter === 'ALL' || c.seniority === seniorityFilter;
     const matchesStatus = statusFilter === 'ALL' || (c.status || 'New') === statusFilter;
 
+    const matchesNewWeek = !initialFilters.newThisWeek || new Date(c.parsed_at).getTime() >= oneWeekAgo;
+
     const exp = c.total_experience_years ?? 0;
     const matchesExp = exp >= minExp && exp <= maxExp;
 
     const matchesSkillFilter = selectedSkill === 'ALL' || (c.skills && c.skills.includes(selectedSkill));
 
-    return matchesSearch && matchesLocation && matchesDept && matchesSen && matchesStatus && matchesExp && matchesSkillFilter;
+    return matchesSearch && matchesLocation && matchesDept && matchesSen && matchesStatus && matchesNewWeek && matchesExp && matchesSkillFilter;
   });
 
   const sorted = [...filtered].sort((a, b) => {
@@ -1271,6 +1362,24 @@ function AllCandidatesView({
 
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto">
+      {/* Active filters banner if any */}
+      {(initialFilters.dept || initialFilters.city || initialFilters.seniority || initialFilters.status || initialFilters.newThisWeek) && (
+        <div className="bg-blue-50 border border-blue-200 px-5 py-3 rounded-xl flex items-center justify-between text-xs font-semibold text-blue-900">
+          <span>Showing filtered results from Dashboard selection.</span>
+          <button 
+            onClick={() => {
+              setLocationFilter('ALL');
+              setDeptFilter('ALL');
+              setSeniorityFilter('ALL');
+              setStatusFilter('ALL');
+            }}
+            className="text-blue-600 hover:underline"
+          >
+            Clear Filters
+          </button>
+        </div>
+      )}
+
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
           <div className="relative w-full md:w-96">
