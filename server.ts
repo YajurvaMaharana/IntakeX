@@ -9,51 +9,25 @@ async function startServer() {
   const app = express();
   const port = process.env.PORT || 3000;
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '50mb' }));
+  app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-  // Initialize Gemini API
   const apiKey = process.env.GEMINI_API_KEY;
   const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
 
-  // API endpoint for resume parsing
   app.post('/api/parse-resume', async (req, res) => {
     try {
-      const { resumeText } = req.body;
-      if (!resumeText || typeof resumeText !== 'string') {
-        return res.status(400).json({ error: 'resumeText is required and must be a string.' });
+      const { resumeText, fileBase64, mimeType } = req.body;
+      if (!resumeText && (!fileBase64 || !mimeType)) {
+        return res.status(400).json({ error: 'resumeText or fileBase64 with mimeType is required.' });
       }
 
       if (!ai) {
-        // Fallback mock parser if GEMINI_API_KEY is not set
-        return res.json({
-          full_name: "Rahul Sharma",
-          email: "rahul.sharma@example.com",
-          phone: "+919876543210",
-          linkedin: "https://linkedin.com/in/rahulsharma",
-          city: "Bengaluru",
-          state: "Karnataka",
-          country: "India",
-          department: "Engineering",
-          job_title: "Senior Software Engineer",
-          seniority: "Senior",
-          total_experience_years: 5.5,
-          current_employer: "TechCorp India",
-          skills: ["React", "TypeScript", "Node.js", "Python", "GraphQL", "AWS", "Docker", "PostgreSQL"],
-          tools: ["VS Code", "Git", "Jira", "Postman", "AWS Console"],
-          certifications: ["AWS Certified Developer"],
-          highest_education: "B.Tech in Computer Science",
-          university: "IIT Delhi",
-          languages: ["English", "Hindi"],
-          notice_period: "30 Days",
-          expected_salary: "₹24,00,000",
-          summary: "Results-driven Senior Software Engineer with 5.5+ years of experience building scalable web applications using React, Node.js, and cloud infrastructure.",
-          confidence: 95,
-          missing_fields: []
-        });
+        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on server.' });
       }
 
       const prompt = `You are a Resume Parsing and Candidate Categorization Assistant for a recruitment/staffing business in India.
-Read the following resume text and return structured data strictly as a valid JSON object matching the requested schema.
+Read the attached resume and return structured data strictly as a valid JSON object matching the requested schema.
 
 RULES:
 1. Return valid JSON only, no markdown code blocks if possible, or standard JSON.
@@ -94,16 +68,59 @@ OUTPUT JSON SCHEMA:
  "summary": string or null,
  "confidence": number,
  "missing_fields": string[]
-}
+}`;
 
-RESUME TEXT:
-${resumeText}`;
+      let contents: any[] = [];
+      if (fileBase64 && mimeType) {
+        contents = [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: mimeType,
+              data: fileBase64
+            }
+          }
+        ];
+      } else {
+        contents = [
+          { text: prompt + "\n\nRESUME TEXT:\n" + resumeText }
+        ];
+      }
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
+        model: 'gemini-3.5-flash-lite',
+        contents,
         config: {
           responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              full_name: { type: 'STRING', nullable: true },
+              email: { type: 'STRING', nullable: true },
+              phone: { type: 'STRING', nullable: true },
+              linkedin: { type: 'STRING', nullable: true },
+              city: { type: 'STRING', nullable: true },
+              state: { type: 'STRING', nullable: true },
+              country: { type: 'STRING', nullable: true },
+              department: { type: 'STRING', enum: ["HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other"], nullable: true },
+              job_title: { type: 'STRING', nullable: true },
+              seniority: { type: 'STRING', enum: ["Fresher", "Junior", "Mid", "Senior", "Manager", "Director"], nullable: true },
+              total_experience_years: { type: 'NUMBER', nullable: true },
+              current_employer: { type: 'STRING', nullable: true },
+              skills: { type: 'ARRAY', items: { type: 'STRING' } },
+              tools: { type: 'ARRAY', items: { type: 'STRING' } },
+              certifications: { type: 'ARRAY', items: { type: 'STRING' } },
+              highest_education: { type: 'STRING', nullable: true },
+              university: { type: 'STRING', nullable: true },
+              languages: { type: 'ARRAY', items: { type: 'STRING' } },
+              notice_period: { type: 'STRING', nullable: true },
+              expected_salary: { type: 'STRING', nullable: true },
+              summary: { type: 'STRING', nullable: true },
+              confidence: { type: 'NUMBER' },
+              missing_fields: { type: 'ARRAY', items: { type: 'STRING' } }
+            },
+            required: ["confidence", "skills", "tools", "certifications", "languages", "missing_fields"]
+          },
           temperature: 0.1,
         }
       });
@@ -114,6 +131,12 @@ ${resumeText}`;
       }
 
       const parsedData = JSON.parse(textResponse);
+
+      // Rule 6 check: If full_name is null or looks like garbage (starts with "%PDF" or contains no letters)
+      if (!parsedData.full_name || parsedData.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(parsedData.full_name)) {
+        throw new Error('Invalid resume: unreadable or garbage full_name extracted');
+      }
+
       return res.json(parsedData);
 
     } catch (err: any) {
@@ -122,7 +145,6 @@ ${resumeText}`;
     }
   });
 
-  // API endpoint for matching candidates against a job description
   app.post('/api/match-job', async (req, res) => {
     try {
       const { jobDescription, candidates } = req.body;
@@ -131,13 +153,7 @@ ${resumeText}`;
       }
 
       if (!ai) {
-        // Fallback mock matching if GEMINI_API_KEY is not set
-        const scored = candidates.map((c: any, index: number) => ({
-          candidate_id: c.id,
-          score: Math.max(50, 95 - index * 7),
-          reason: `Strong alignment in skills (${c.skills?.slice(0, 3).join(', ')}) and ${c.total_experience_years} years of experience.`
-        })).sort((a: any, b: any) => b.score - a.score).slice(0, 10);
-        return res.json(scored);
+        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on server.' });
       }
 
       const prompt = `You are an expert AI Recruitment Assistant.
@@ -164,7 +180,7 @@ ${JSON.stringify(candidates.map((c: any) => ({
 `;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
@@ -186,7 +202,6 @@ ${JSON.stringify(candidates.map((c: any) => ({
     }
   });
 
-  // Create Vite server in middleware mode
   const vite = await createViteServer({
     server: { middlewareMode: true },
     appType: 'spa',

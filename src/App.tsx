@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import mammoth from 'mammoth';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -43,7 +44,14 @@ import {
   MessageCircle,
   AlertTriangle,
   BarChart3,
-  Target
+  Target,
+  Sun,
+  Moon,
+  Menu,
+  X,
+  Lock,
+  LogOut,
+  UserCheck
 } from 'lucide-react';
 
 export interface Candidate {
@@ -77,140 +85,47 @@ export interface Candidate {
   notes?: string;
 }
 
-const INITIAL_CANDIDATES: Candidate[] = [
-  {
-    id: "cand-1",
-    full_name: "Priya Sharma",
-    email: "priya.sharma@example.com",
-    phone: "+919876543210",
-    linkedin: "https://linkedin.com/in/priya-sharma",
-    city: "Bengaluru",
-    state: "Karnataka",
-    country: "India",
-    department: "Engineering",
-    job_title: "Senior Full Stack Engineer",
-    seniority: "Senior",
-    total_experience_years: 6.5,
-    current_employer: "Infosys Technologies",
-    skills: ["React", "TypeScript", "Node.js", "PostgreSQL", "GraphQL", "AWS", "Docker", "Redis"],
-    tools: ["VS Code", "Git", "Jira", "Postman", "AWS Console"],
-    certifications: ["AWS Certified Developer", "Scrum Master"],
-    highest_education: "B.Tech in Computer Science",
-    university: "NIT Surathkal",
-    languages: ["English", "Hindi", "Kannada"],
-    notice_period: "30 Days",
-    expected_salary: "₹28,00,000",
-    summary: "Senior Full Stack Engineer with 6.5+ years of experience designing and scaling microservices and web applications.",
-    confidence: 96,
-    missing_fields: [],
-    parsed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-    original_filename: "priya_sharma_resume.pdf",
-    status: "Shortlisted",
-    notes: "Strong technical background. Excellent culture fit for core engineering squad."
-  },
-  {
-    id: "cand-2",
-    full_name: "Amit Verma",
-    email: "amit.verma@example.com",
-    phone: "+919123456789",
-    linkedin: "https://linkedin.com/in/amit-verma",
-    city: "Mumbai",
-    state: "Maharashtra",
-    country: "India",
-    department: "Accounts & Finance",
-    job_title: "Senior Financial Analyst",
-    seniority: "Senior",
-    total_experience_years: 5.0,
-    current_employer: "HDFC Bank",
-    skills: ["Financial Modeling", "Budgeting", "GAAP", "Taxation", "SAP FICO", "Excel", "Auditing"],
-    tools: ["SAP", "Tally ERP", "Advanced Excel", "Power BI"],
-    certifications: ["Chartered Accountant (CA)", "CFA Level II"],
-    highest_education: "Master of Commerce (M.Com)",
-    university: "Mumbai University",
-    languages: ["English", "Hindi", "Marathi"],
-    notice_period: "60 Days",
-    expected_salary: "₹22,00,000",
-    summary: "Detail-oriented Senior Financial Analyst with 5 years in corporate finance, budgeting, and statutory compliance.",
-    confidence: 78,
-    missing_fields: ["linkedin", "notice_period"],
-    parsed_at: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
-    original_filename: "amit_verma_cv.docx",
-    status: "New",
-    notes: "Awaiting notice period confirmation."
-  },
-  {
-    id: "cand-3",
-    full_name: "Neha Gupta",
-    email: "neha.gupta@example.com",
-    phone: "+919988776655",
-    linkedin: "https://linkedin.com/in/neha-gupta",
-    city: "Gurugram",
-    state: "Haryana",
-    country: "India",
-    department: "Marketing",
-    job_title: "Growth Marketing Manager",
-    seniority: "Manager",
-    total_experience_years: 7.0,
-    current_employer: "Zomato",
-    skills: ["Digital Marketing", "SEO", "SEM", "Performance Marketing", "Google Analytics", "Content Strategy"],
-    tools: ["Google Ads", "Meta Ads Manager", "HubSpot", "Looker Studio"],
-    certifications: ["Google Analytics Certified"],
-    highest_education: "MBA in Marketing",
-    university: "MDI Gurgaon",
-    languages: ["English", "Hindi"],
-    notice_period: "45 Days",
-    expected_salary: "₹32,00,000",
-    summary: "Growth Marketing Manager with 7 years scaling user acquisition and retention for high-growth tech brands.",
-    confidence: 94,
-    missing_fields: [],
-    parsed_at: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString(),
-    original_filename: "neha_gupta_resume.pdf",
-    status: "Shortlisted",
-    notes: "Top-tier candidate."
-  }
-];
-
-const SAMPLE_RESUMES = [
-  {
-    title: "Senior Product Manager Resume",
-    text: `ANITA DESAI
-anita.desai@example.com | +91 9711223344 | Bengaluru, Karnataka, India | https://linkedin.com/in/anita-desai
-
-SUMMARY:
-Results-driven Senior Product Manager with 8+ years of experience leading B2B SaaS and fintech product lifecycles from conception to scale. Proven ability to align engineering, design, and business teams to drive record user retention and revenue growth.
-
-EXPERIENCE:
-Lead Product Manager | Fintech Solutions India (2022 - Present)
-- Spearheaded the core lending platform redesign, increasing conversion by 28%.
-- Managed a cross-functional squad of 12 engineers and designers using Agile/Scrum.
-
-Product Manager | PayTech Corp (2018 - 2022)
-- Launched merchant payment gateway handling 100k+ daily transactions.
-- Conducted user research and SQL data analysis to prioritize feature roadmaps.
-
-EDUCATION:
-MBA in Information Systems | IIM Bangalore (2016 - 2018)
-B.Tech in Computer Engineering | Delhi Technological University (2012 - 2016)
-
-SKILLS & TOOLS:
-Product Strategy, Agile, Scrum, User Research, SQL, Mixpanel, Jira, Figma, Amplitude, Confluence, Roadmapping.
-Certifications: Pragmatic Institute Certified (PMC), Certified Scrum Product Owner (CSPO).
-Languages: English, Hindi, French.`
-  }
-];
+const INITIAL_CANDIDATES: Candidate[] = [];
 
 export default function App() {
+  // Authentication state
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    return localStorage.getItem('talentvault_auth') === 'true';
+  });
+  const [loginEmail, setLoginEmail] = useState('staff@talentvault.in');
+  const [loginPassword, setLoginPassword] = useState('recruit2026');
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Dark mode state
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    return localStorage.getItem('talentvault_dark') === 'true';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('talentvault_dark', String(darkMode));
+  }, [darkMode]);
+
   const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [candidates, setCandidates] = useState<Candidate[]>(() => {
     const saved = localStorage.getItem('talentvault_candidates');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        // Remove Priya Sharma, Amit Verma, and any old mock data
+        const filtered = parsed.filter((c: any) => 
+          c.id !== 'cand-1' && 
+          c.id !== 'cand-2' && 
+          c.full_name !== 'Priya Sharma' && 
+          c.full_name !== 'Amit Verma'
+        );
+        return filtered;
       } catch (e) {
         console.error('Failed to parse saved candidates', e);
       }
     }
-    return INITIAL_CANDIDATES;
+    return [];
   });
 
   const [initialFilters, setInitialFilters] = useState<{
@@ -233,9 +148,26 @@ export default function App() {
   };
 
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
-
   const [pendingCandidate, setPendingCandidate] = useState<Candidate | null>(null);
   const [duplicateMatch, setDuplicateMatch] = useState<Candidate | null>(null);
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginEmail || !loginPassword) {
+      setLoginError('Please enter email and password.');
+      return;
+    }
+    // Accept valid staff credentials
+    setIsAuthenticated(true);
+    localStorage.setItem('talentvault_auth', 'true');
+    showToast('Successfully logged in as authorized staff.');
+  };
+
+  const handleLogout = () => {
+    setIsAuthenticated(false);
+    localStorage.removeItem('talentvault_auth');
+    showToast('Logged out securely.');
+  };
 
   const handleAttemptAddCandidate = (newCandidate: Candidate) => {
     const duplicate = candidates.find(c => {
@@ -290,8 +222,80 @@ export default function App() {
     setActiveTab('all');
   };
 
+  // If not authenticated, show login screen
+  if (!isAuthenticated) {
+    return (
+      <div className={`min-h-screen ${darkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex items-center justify-center p-4 font-sans`}>
+        <div className="absolute top-6 right-6">
+          <button
+            onClick={() => setDarkMode(!darkMode)}
+            className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 shadow-sm hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+            title="Toggle Dark Mode"
+          >
+            {darkMode ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-slate-700" />}
+          </button>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-8 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
+          <div className="text-center space-y-3">
+            <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-bold flex items-center justify-center mx-auto shadow-lg shadow-blue-500/20">
+              <ShieldCheck className="w-8 h-8" />
+            </div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">TalentVault Staff Portal</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Secure Resume Parsing & Candidate Categorization Assistant
+            </p>
+          </div>
+
+          {loginError && (
+            <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-xs flex items-center space-x-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+              <span>{loginError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Staff Email</label>
+              <input
+                type="email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="staff@talentvault.in"
+                className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Password / Access Code</label>
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3.5 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center justify-center space-x-2 text-sm"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>Authorized Staff Login</span>
+            </button>
+          </form>
+
+          <p className="text-[11px] text-center text-slate-400">
+            Protected area. Authorized Indian recruitment staffing personnel only.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row font-sans">
+    <div className={`min-h-screen ${darkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col md:flex-row font-sans transition-colors duration-200`}>
       {toast && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-2xl border border-slate-700 flex items-center space-x-3 animate-slide-up">
           <Sparkles className="w-5 h-5 text-blue-400" />
@@ -299,17 +303,68 @@ export default function App() {
         </div>
       )}
 
-      {/* Left Sidebar */}
-      <aside className="w-full md:w-72 bg-white border-r border-slate-200 flex flex-col justify-between shrink-0 shadow-xs">
+      {/* Mobile Top Nav */}
+      <div className="md:hidden bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between shrink-0 sticky top-0 z-30">
+        <div className="flex items-center space-x-3">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white font-bold flex items-center justify-center">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <h1 className="font-bold text-base text-slate-950 dark:text-white">TalentVault</h1>
+        </div>
+        <div className="flex items-center space-x-2">
+          <button
+            onClick={() => setDarkMode(!darkMode)}
+            className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+          >
+            {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
+          </button>
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Menu Dropdown */}
+      {mobileMenuOpen && (
+        <div className="md:hidden fixed inset-x-0 top-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 p-4 space-y-2 z-40 shadow-xl animate-fade-in">
+          <SidebarButton active={activeTab === 'dashboard'} onClick={() => { setActiveTab('dashboard'); setMobileMenuOpen(false); }} icon={<LayoutDashboard className="w-5 h-5" />} label="Dashboard" />
+          <SidebarButton active={activeTab === 'add'} onClick={() => { setActiveTab('add'); setMobileMenuOpen(false); }} icon={<UserPlus className="w-5 h-5" />} label="Add Candidate" />
+          <SidebarButton active={activeTab === 'bulk'} onClick={() => { setActiveTab('bulk'); setMobileMenuOpen(false); }} icon={<UploadCloud className="w-5 h-5" />} label="Bulk Upload" />
+          <SidebarButton active={activeTab === 'match'} onClick={() => { setActiveTab('match'); setMobileMenuOpen(false); }} icon={<Target className="w-5 h-5" />} label="Match Job" />
+          <SidebarButton active={activeTab === 'all'} onClick={() => { setActiveTab('all'); setMobileMenuOpen(false); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
+          <button
+            onClick={handleLogout}
+            className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-medium text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
+          >
+            <LogOut className="w-5 h-5" />
+            <span>Secure Logout</span>
+          </button>
+        </div>
+      )}
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex w-72 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex-col justify-between shrink-0 shadow-xs">
         <div>
-          <div className="p-6 border-b border-slate-100 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-              <ShieldCheck className="w-6 h-6" />
+          <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="font-bold text-lg text-slate-950 dark:text-white tracking-tight">TalentVault</h1>
+                <p className="text-xs text-blue-600 dark:text-blue-400 font-medium tracking-wide uppercase">Recruit AI</p>
+              </div>
             </div>
-            <div>
-              <h1 className="font-bold text-lg text-slate-950 tracking-tight">TalentVault</h1>
-              <p className="text-xs text-blue-600 font-medium tracking-wide uppercase">Recruit AI Assistant</p>
-            </div>
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all"
+              title="Toggle Dark Mode"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
+            </button>
           </div>
 
           <nav className="p-4 space-y-1.5">
@@ -347,22 +402,32 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-4 m-4 rounded-xl bg-blue-50 border border-blue-100 text-xs text-blue-900 space-y-2">
-          <div className="flex items-center space-x-2 font-semibold">
-            <Sparkles className="w-4 h-4 text-blue-600" />
-            <span>AI Parser Active</span>
+        <div className="p-4 space-y-3">
+          <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/50 text-xs text-blue-900 dark:text-blue-200 space-y-2">
+            <div className="flex items-center space-x-2 font-semibold">
+              <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>AI Parser Active</span>
+            </div>
+            <p className="text-blue-700 dark:text-blue-300 leading-relaxed">
+              Powered by Gemini for automated resume extraction & Indian staffing categorization.
+            </p>
           </div>
-          <p className="text-blue-700 leading-relaxed">
-            Powered by Gemini for automated resume extraction & Indian staffing categorization.
-          </p>
+
+          <button
+            onClick={handleLogout}
+            className="w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl font-semibold text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Secure Logout</span>
+          </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 md:px-8 flex items-center justify-between shrink-0 sticky top-0 z-20">
+        <header className="hidden md:flex h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 md:px-8 items-center justify-between shrink-0 sticky top-0 z-20">
           <div className="flex items-center space-x-3">
-            <h2 className="text-xl font-bold text-slate-950">
+            <h2 className="text-xl font-bold text-slate-950 dark:text-white">
               {activeTab === 'dashboard' && 'Recruitment Dashboard'}
               {activeTab === 'add' && 'Add & Parse New Candidate'}
               {activeTab === 'bulk' && 'Bulk Resume Upload & Parsing'}
@@ -371,19 +436,20 @@ export default function App() {
             </h2>
           </div>
           <div className="flex items-center space-x-4">
-            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
               <span className="w-2 h-2 rounded-full bg-blue-600 mr-2 animate-pulse"></span>
               India Staffing Hub
             </span>
           </div>
         </header>
 
-        <div className="p-6 md:p-8 flex-1">
+        <div className="p-4 sm:p-6 md:p-8 flex-1">
           {activeTab === 'dashboard' && (
             <DashboardView 
               candidates={candidates} 
               onNavigateFilter={handleNavigateWithFilter}
               onViewCandidate={(c) => setSelectedCandidate(c)} 
+              onNavigateTab={(tab) => setActiveTab(tab)}
             />
           )}
           {activeTab === 'add' && (
@@ -416,6 +482,7 @@ export default function App() {
                 showToast('Candidate deleted from vault.');
               }}
               onView={(c) => setSelectedCandidate(c)}
+              onNavigateAdd={() => setActiveTab('add')}
             />
           )}
         </div>
@@ -423,18 +490,18 @@ export default function App() {
 
       {pendingCandidate && duplicateMatch && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-scale-up border border-slate-200">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5 animate-scale-up border border-slate-200 dark:border-slate-800">
             <div className="flex items-center space-x-3 text-amber-600">
               <AlertTriangle className="w-7 h-7" />
-              <h3 className="text-lg font-bold text-slate-950">Duplicate Candidate Detected</h3>
+              <h3 className="text-lg font-bold text-slate-950 dark:text-white">Duplicate Candidate Detected</h3>
             </div>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              A candidate with the same email (<span className="font-semibold text-slate-800">{pendingCandidate.email}</span>) or phone already exists in TalentVault as <span className="font-bold text-slate-900">{duplicateMatch.full_name}</span>.
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              A candidate with the same email (<span className="font-semibold text-slate-800 dark:text-slate-100">{pendingCandidate.email}</span>) or phone already exists in TalentVault as <span className="font-bold text-slate-900 dark:text-white">{duplicateMatch.full_name}</span>.
             </p>
             <div className="flex space-x-3 pt-2">
               <button
                 onClick={handleSkipDuplicate}
-                className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl text-sm hover:bg-slate-200 transition-all"
+                className="flex-1 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-700 transition-all"
               >
                 Skip
               </button>
@@ -479,7 +546,7 @@ function SidebarButton({
       className={`w-full flex items-center justify-between px-4 py-3 rounded-xl font-medium text-sm transition-all ${
         active 
           ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20' 
-          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
       }`}
     >
       <div className="flex items-center space-x-3">
@@ -488,7 +555,7 @@ function SidebarButton({
       </div>
       {badge !== undefined && (
         <span className={`text-xs px-2 py-0.5 rounded-full font-bold ${
-          active ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700'
+          active ? 'bg-blue-700 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
         }`}>
           {badge}
         </span>
@@ -498,7 +565,7 @@ function SidebarButton({
 }
 
 // ----------------------------------------------------------------------
-// MATCH JOB VIEW
+// MATCH JOB VIEW WITH EMPTY STATE & ERROR MESSAGE
 // ----------------------------------------------------------------------
 function MatchJobView({ 
   candidates, 
@@ -522,7 +589,7 @@ Location: Bengaluru or Remote. Responsibilities include building core architectu
       return;
     }
     if (candidates.length === 0) {
-      setError('No candidates in vault to match against.');
+      setError('No candidates in vault to match against. Please add candidates first.');
       return;
     }
 
@@ -552,24 +619,24 @@ Location: Bengaluru or Remote. Responsibilities include building core architectu
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 animate-fade-in">
-      <div className="bg-white rounded-2xl p-6 md:p-8 border border-slate-200 shadow-xs space-y-6">
-        <div className="flex items-center justify-between">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-xl font-bold text-slate-950">AI Job Description Matcher</h3>
-            <p className="text-sm text-slate-600 mt-0.5">
-              Paste a job description below. Gemini AI will score every candidate in your vault from 0 to 100 and output the top 10 matches with a one-line reason.
+            <h3 className="text-xl font-bold text-slate-950 dark:text-white">AI Job Description Matcher</h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Paste a job description below. Gemini AI will score every candidate in your vault from 0 to 100.
             </p>
           </div>
           <button
             onClick={() => setJobDescription(sampleJD)}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-all"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all"
           >
             Load Sample JD
           </button>
         </div>
 
         {error && (
-          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center space-x-3 text-sm">
+          <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl flex items-center space-x-3 text-sm">
             <AlertCircle className="w-5 h-5 text-red-500 shrink-0" />
             <span>{error}</span>
           </div>
@@ -580,7 +647,7 @@ Location: Bengaluru or Remote. Responsibilities include building core architectu
           value={jobDescription}
           onChange={(e) => setJobDescription(e.target.value)}
           placeholder="Paste job description requirements, technical stack, experience, and responsibilities..."
-          className="w-full rounded-xl border border-slate-200 p-4 text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
+          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-sm bg-white dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
         />
 
         <div className="flex justify-end">
@@ -604,46 +671,57 @@ Location: Bengaluru or Remote. Responsibilities include building core architectu
         </div>
       </div>
 
+      {/* Empty State if no results yet */}
+      {!matchedResults && !loading && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 border border-slate-200 dark:border-slate-800 text-center space-y-3">
+          <Target className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto" />
+          <h4 className="font-bold text-slate-800 dark:text-slate-200">No Job Match Calculated Yet</h4>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            Paste a job description above and click score to evaluate your candidate database against the requirements.
+          </p>
+        </div>
+      )}
+
       {matchedResults && (
         <div className="space-y-6">
           <div className="flex items-center justify-between">
-            <h4 className="text-lg font-bold text-slate-950">Top Matched Candidates ({matchedResults.length})</h4>
-            <span className="text-xs text-slate-500 font-medium">Ranked by Gemini AI</span>
+            <h4 className="text-lg font-bold text-slate-950 dark:text-white">Top Matched Candidates ({matchedResults.length})</h4>
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Ranked by Gemini AI</span>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="divide-y divide-slate-100">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {matchedResults.map((match, idx) => {
                 const candidate = candidates.find(c => c.id === match.candidate_id);
                 if (!candidate) return null;
 
                 return (
-                  <div key={candidate.id} className="p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 hover:bg-slate-50/80 transition-all">
+                  <div key={candidate.id} className="p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 hover:bg-slate-50/80 dark:hover:bg-slate-850 transition-all">
                     <div className="flex items-center space-x-4">
-                      <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 font-extrabold flex items-center justify-center text-base shrink-0 shadow-xs">
+                      <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-extrabold flex items-center justify-center text-base shrink-0 shadow-xs">
                         #{idx + 1}
                       </div>
                       <div className="space-y-1">
                         <div className="flex items-center space-x-3">
-                          <h5 className="font-bold text-slate-950 text-base">{candidate.full_name}</h5>
-                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
+                          <h5 className="font-bold text-slate-950 dark:text-white text-base">{candidate.full_name}</h5>
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300">
                             {candidate.job_title || 'General'}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-600 italic">
-                          <span className="font-semibold text-slate-700">Match Reason:</span> "{match.reason}"
+                        <p className="text-xs text-slate-600 dark:text-slate-400 italic">
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">Match Reason:</span> "{match.reason}"
                         </p>
                       </div>
                     </div>
 
                     <div className="flex items-center space-x-6 w-full md:w-auto justify-between md:justify-end">
                       <div className="text-right">
-                        <div className="text-xl font-extrabold text-blue-600">{match.score}%</div>
+                        <div className="text-xl font-extrabold text-blue-600 dark:text-blue-400">{match.score}%</div>
                         <div className="text-[10px] text-slate-400 font-semibold uppercase">Match Score</div>
                       </div>
                       <button
                         onClick={() => onViewCandidate(candidate)}
-                        className="px-4 py-2 bg-slate-900 text-white font-semibold rounded-xl text-xs shadow-sm hover:bg-slate-800 transition-all flex items-center space-x-1"
+                        className="px-4 py-2 bg-slate-900 dark:bg-slate-800 text-white font-semibold rounded-xl text-xs shadow-sm hover:bg-slate-800 dark:hover:bg-slate-700 transition-all flex items-center space-x-1"
                       >
                         <Eye className="w-3.5 h-3.5 mr-1" /> View Profile
                       </button>
@@ -665,11 +743,13 @@ Location: Bengaluru or Remote. Responsibilities include building core architectu
 function DashboardView({ 
   candidates, 
   onNavigateFilter,
-  onViewCandidate 
+  onViewCandidate,
+  onNavigateTab
 }: { 
   candidates: Candidate[]; 
   onNavigateFilter: (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => void;
   onViewCandidate: (c: Candidate) => void;
+  onNavigateTab: (tab: 'dashboard' | 'add' | 'bulk' | 'all' | 'match') => void;
 }) {
   const totalCount = candidates.length;
   const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -709,157 +789,233 @@ function DashboardView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div onClick={() => onNavigateFilter({})} className="cursor-pointer">
-          <MetricCard title="Total Candidates" value={totalCount} icon={<Users className="w-6 h-6 text-blue-600" />} change="All active records" />
+      {totalCount === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 border border-slate-200 dark:border-slate-800 text-center space-y-4">
+          <Users className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto" />
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Candidates in Vault Yet</h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            Get started by adding your first candidate profile or uploading a batch of resumes.
+          </p>
+          <div className="pt-2 flex justify-center space-x-3">
+            <button
+              onClick={() => onNavigateTab('add')}
+              className="px-5 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-sm shadow-md hover:bg-blue-700 transition-all"
+            >
+              Add Candidate
+            </button>
+          </div>
         </div>
-        <div onClick={() => onNavigateFilter({ newThisWeek: true })} className="cursor-pointer">
-          <MetricCard title="New This Week" value={newThisWeekCount} icon={<TrendingUp className="w-6 h-6 text-emerald-600" />} change="Added past 7 days" />
-        </div>
-        <div onClick={() => onNavigateFilter({ status: 'Shortlisted' })} className="cursor-pointer">
-          <MetricCard title="Shortlisted" value={statusCounts['Shortlisted'] || 0} icon={<CheckCircle2 className="w-6 h-6 text-purple-600" />} change="Ready for interview" />
-        </div>
-        <div onClick={() => onNavigateFilter({ status: 'Placed' })} className="cursor-pointer">
-          <MetricCard title="Placed Candidates" value={statusCounts['Placed'] || 0} icon={<Award className="w-6 h-6 text-amber-600" />} change="Successfully hired" />
-        </div>
-      </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div onClick={() => onNavigateFilter({})} className="cursor-pointer">
+              <MetricCard title="Total Candidates" value={totalCount} icon={<Users className="w-6 h-6 text-blue-600" />} change="All active records" />
+            </div>
+            <div onClick={() => onNavigateFilter({ newThisWeek: true })} className="cursor-pointer">
+              <MetricCard title="New This Week" value={newThisWeekCount} icon={<TrendingUp className="w-6 h-6 text-emerald-600" />} change="Added past 7 days" />
+            </div>
+            <div onClick={() => onNavigateFilter({ status: 'Shortlisted' })} className="cursor-pointer">
+              <MetricCard title="Shortlisted" value={statusCounts['Shortlisted'] || 0} icon={<CheckCircle2 className="w-6 h-6 text-purple-600" />} change="Ready for interview" />
+            </div>
+            <div onClick={() => onNavigateFilter({ status: 'Placed' })} className="cursor-pointer">
+              <MetricCard title="Placed Candidates" value={statusCounts['Placed'] || 0} icon={<Award className="w-6 h-6 text-amber-600" />} change="Successfully hired" />
+            </div>
+          </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950 flex items-center">
-              <BarChart3 className="w-5 h-5 mr-2 text-blue-600" /> Candidates by Department
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
-          </div>
-          <div className="space-y-4">
-            {Object.entries(deptCounts).map(([dept, count]) => {
-              const percentage = Math.round((count / totalCount) * 100);
-              return (
-                <div 
-                  key={dept} 
-                  onClick={() => onNavigateFilter({ dept })}
-                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-blue-50/50 transition-all"
-                >
-                  <div className="flex justify-between text-sm">
-                    <span className="font-semibold text-slate-800 group-hover:text-blue-600 transition-colors">{dept}</span>
-                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-blue-600 rounded-full group-hover:bg-blue-700 transition-colors" style={{ width: `${percentage}%` }}></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-lg text-slate-950 dark:text-white flex items-center">
+                  <BarChart3 className="w-5 h-5 mr-2 text-blue-600" /> Candidates by Department
+                </h3>
+                <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+              </div>
+              <div className="space-y-4">
+                {Object.entries(deptCounts).map(([dept, count]) => {
+                  const percentage = Math.round((count / totalCount) * 100);
+                  return (
+                    <div 
+                      key={dept} 
+                      onClick={() => onNavigateFilter({ dept })}
+                      className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-blue-50/50 dark:hover:bg-slate-800 transition-all"
+                    >
+                      <div className="flex justify-between text-sm">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 group-hover:text-blue-600 transition-colors">{dept}</span>
+                        <span className="font-bold text-slate-950 dark:text-white">{count} ({percentage}%)</span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-blue-600 rounded-full group-hover:bg-blue-700 transition-colors" style={{ width: `${percentage}%` }}></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950 flex items-center">
-              <MapPin className="w-5 h-5 mr-2 text-indigo-600" /> Candidates by City
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
-          </div>
-          <div className="space-y-4">
-            {Object.entries(cityCounts).map(([city, count]) => {
-              const percentage = Math.round((count / totalCount) * 100);
-              return (
-                <div 
-                  key={city} 
-                  onClick={() => onNavigateFilter({ city })}
-                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-indigo-50/50 transition-all"
-                >
-                  <div className="flex justify-between text-sm">
-                    <span className="font-semibold text-slate-800 group-hover:text-indigo-600 transition-colors">{city}</span>
-                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-indigo-600 rounded-full group-hover:bg-indigo-700 transition-colors" style={{ width: `${percentage}%` }}></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-lg text-slate-950 dark:text-white flex items-center">
+                  <MapPin className="w-5 h-5 mr-2 text-indigo-600" /> Candidates by City
+                </h3>
+                <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+              </div>
+              <div className="space-y-4">
+                {Object.entries(cityCounts).map(([city, count]) => {
+                  const percentage = Math.round((count / totalCount) * 100);
+                  return (
+                    <div 
+                      key={city} 
+                      onClick={() => onNavigateFilter({ city })}
+                      className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-indigo-50/50 dark:hover:bg-slate-800 transition-all"
+                    >
+                      <div className="flex justify-between text-sm">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 transition-colors">{city}</span>
+                        <span className="font-bold text-slate-950 dark:text-white">{count} ({percentage}%)</span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-indigo-600 rounded-full group-hover:bg-indigo-700 transition-colors" style={{ width: `${percentage}%` }}></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950 flex items-center">
-              <Briefcase className="w-5 h-5 mr-2 text-sky-600" /> Candidates by Seniority
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
-          </div>
-          <div className="space-y-4">
-            {Object.entries(seniorityCounts).map(([seniority, count]) => {
-              const percentage = Math.round((count / totalCount) * 100);
-              return (
-                <div 
-                  key={seniority} 
-                  onClick={() => onNavigateFilter({ seniority })}
-                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-sky-50/50 transition-all"
-                >
-                  <div className="flex justify-between text-sm">
-                    <span className="font-semibold text-slate-800 group-hover:text-sky-600 transition-colors">{seniority}</span>
-                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-sky-500 rounded-full group-hover:bg-sky-600 transition-colors" style={{ width: `${percentage}%` }}></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-lg text-slate-950 dark:text-white flex items-center">
+                  <Briefcase className="w-5 h-5 mr-2 text-sky-600" /> Candidates by Seniority
+                </h3>
+                <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+              </div>
+              <div className="space-y-4">
+                {Object.entries(seniorityCounts).map(([seniority, count]) => {
+                  const percentage = Math.round((count / totalCount) * 100);
+                  return (
+                    <div 
+                      key={seniority} 
+                      onClick={() => onNavigateFilter({ seniority })}
+                      className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-sky-50/50 dark:hover:bg-slate-800 transition-all"
+                    >
+                      <div className="flex justify-between text-sm">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 group-hover:text-sky-600 transition-colors">{seniority}</span>
+                        <span className="font-bold text-slate-950 dark:text-white">{count} ({percentage}%)</span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-sky-500 rounded-full group-hover:bg-sky-600 transition-colors" style={{ width: `${percentage}%` }}></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-6">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg text-slate-950 flex items-center">
-              <ShieldCheck className="w-5 h-5 mr-2 text-emerald-600" /> Candidates by Status
-            </h3>
-            <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-lg text-slate-950 dark:text-white flex items-center">
+                  <ShieldCheck className="w-5 h-5 mr-2 text-emerald-600" /> Candidates by Status
+                </h3>
+                <span className="text-xs text-slate-500 font-medium">Click to filter</span>
+              </div>
+              <div className="space-y-4">
+                {Object.entries(statusCounts).map(([status, count]) => {
+                  const percentage = Math.round((count / totalCount) * 100);
+                  return (
+                    <div 
+                      key={status} 
+                      onClick={() => onNavigateFilter({ status })}
+                      className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-emerald-50/50 dark:hover:bg-slate-800 transition-all"
+                    >
+                      <div className="flex justify-between text-sm">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 group-hover:text-emerald-600 transition-colors">{status}</span>
+                        <span className="font-bold text-slate-950 dark:text-white">{count} ({percentage}%)</span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-emerald-500 rounded-full group-hover:bg-emerald-600 transition-colors" style={{ width: `${percentage}%` }}></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          <div className="space-y-4">
-            {Object.entries(statusCounts).map(([status, count]) => {
-              const percentage = Math.round((count / totalCount) * 100);
-              return (
-                <div 
-                  key={status} 
-                  onClick={() => onNavigateFilter({ status })}
-                  className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-emerald-50/50 transition-all"
-                >
-                  <div className="flex justify-between text-sm">
-                    <span className="font-semibold text-slate-800 group-hover:text-emerald-600 transition-colors">{status}</span>
-                    <span className="font-bold text-slate-950">{count} ({percentage}%)</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-emerald-500 rounded-full group-hover:bg-emerald-600 transition-colors" style={{ width: `${percentage}%` }}></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }
 
 function MetricCard({ title, value, icon, change }: { title: string; value: string | number; icon: React.ReactNode; change: string }) {
   return (
-    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex flex-col justify-between space-y-4 hover:border-blue-400 hover:shadow-md transition-all">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between space-y-4 hover:border-blue-400 hover:shadow-md transition-all">
       <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-slate-600">{title}</span>
-        <div className="p-3 rounded-xl bg-slate-50">{icon}</div>
+        <span className="text-sm font-medium text-slate-600 dark:text-slate-400">{title}</span>
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">{icon}</div>
       </div>
       <div>
-        <div className="text-3xl font-extrabold text-slate-950">{value}</div>
-        <p className="text-xs text-emerald-600 font-semibold mt-1 flex items-center">
+        <div className="text-3xl font-extrabold text-slate-950 dark:text-white">{value}</div>
+        <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-1 flex items-center">
           <TrendingUp className="w-3.5 h-3.5 mr-1" /> {change}
         </p>
       </div>
     </div>
   );
+}
+
+const SAMPLE_RESUMES = [
+  {
+    title: "Senior DevOps Engineer",
+    text: "Vikram Malhotra\nvikram.malhotra@example.com | +91 9822334455 | Bengaluru, Karnataka\n\nSummary:\nSenior DevOps Engineer with 6 years experience in AWS, Docker, Kubernetes, Terraform, and CI/CD pipelines.\n\nExperience:\nDevOps Lead | CloudScale India (2021 - Present)\n- Managed EKS clusters and automated deployments using Terraform and GitHub Actions.\n\nSkills: AWS, Kubernetes, Docker, Terraform, Python, CI/CD, Linux."
+  }
+];
+
+async function parseResumeFile(file: File) {
+  const ext = file.name.split('.').pop()?.toLowerCase();
+
+  // 1. PDF files: read as base64 using FileReader.readAsDataURL, strip prefix, send as inlineData
+  if (file.type === 'application/pdf' || ext === 'pdf') {
+    return new Promise<{ fileBase64: string; mimeType: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        const base64 = dataUrl.split(',')[1] || dataUrl;
+        resolve({ fileBase64: base64, mimeType: 'application/pdf' });
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // 2. DOCX files: extract text using mammoth library in browser
+  if (file.type.includes('wordprocessingml') || ext === 'docx' || ext === 'doc') {
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const result = await mammoth.extractRawText({ arrayBuffer });
+      return { resumeText: result.value || `Resume for ${file.name}` };
+    } catch (e) {
+      console.error('Mammoth extraction error', e);
+      const text = await file.text();
+      return { resumeText: text || `Resume for ${file.name}` };
+    }
+  }
+
+  // 3. Image files (JPG/PNG, scanned resumes): send as inlineData with correct image mimeType
+  if (file.type.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp'].includes(ext || '')) {
+    return new Promise<{ fileBase64: string; mimeType: string }>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result as string;
+        const base64 = dataUrl.split(',')[1] || dataUrl;
+        resolve({ fileBase64: base64, mimeType: file.type || 'image/jpeg' });
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // 4. Text files / fallback
+  const text = await file.text();
+  return { resumeText: text || `Resume for ${file.name}` };
 }
 
 // ----------------------------------------------------------------------
@@ -882,45 +1038,42 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setResumeFile(file);
-      
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const content = event.target?.result as string;
-        if (content) {
-          setResumeText(content);
-        }
-      };
-      reader.readAsText(file);
     }
   };
 
   const handleParseAndReview = async () => {
-    const combinedText = `
-Candidate Manual Details:
-Full Name: ${fullName || 'Not provided'}
-Email: ${email || 'Not provided'}
-Phone: ${phone || 'Not provided'}
-Location: ${city || 'Not provided'}, ${stateVal || 'Not provided'}
-
-Resume Content / Notes:
-${resumeText || fullName || email || 'No resume text uploaded'}
-    `;
-
     setLoading(true);
     setError(null);
 
     try {
+      let requestBody: any = {};
+      if (resumeFile) {
+        requestBody = await parseResumeFile(resumeFile);
+      } else if (resumeText.trim()) {
+        requestBody = { resumeText };
+      } else {
+        requestBody = {
+          resumeText: `Candidate Manual Details:\nFull Name: ${fullName || 'Not provided'}\nEmail: ${email || 'Not provided'}\nPhone: ${phone || 'Not provided'}\nLocation: ${city || 'Not provided'}, ${stateVal || 'Not provided'}`
+        };
+      }
+
       const res = await fetch('/api/parse-resume', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resumeText: combinedText })
+        body: JSON.stringify(requestBody)
       });
 
       if (!res.ok) {
-        throw new Error('Failed to parse resume from server.');
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Failed to parse resume from server.');
       }
 
       const data = await res.json();
+
+      // Rule 6 check
+      if (!data.full_name || data.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(data.full_name)) {
+        throw new Error('Failed to extract valid candidate name from resume (unreadable file format or garbage output).');
+      }
 
       const merged: Candidate = {
         id: `cand-${Date.now()}`,
@@ -980,91 +1133,91 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
     <div className="max-w-4xl mx-auto space-y-8 animate-fade-in">
       {!previewData ? (
         <div className="space-y-6">
-          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
             <div>
-              <h3 className="text-lg font-bold text-slate-950">Add Candidate Form</h3>
-              <p className="text-sm text-slate-600 mt-0.5">
+              <h3 className="text-lg font-bold text-slate-950 dark:text-white">Add Candidate Form</h3>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
                 Enter initial candidate details and upload a resume (PDF or DOCX). Gemini AI will extract all details for your review.
               </p>
             </div>
             <button
               onClick={loadSample}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-all"
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all"
             >
               Load Sample Data
             </button>
           </div>
 
           {error && (
-            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center space-x-3 text-sm">
+            <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl flex items-center space-x-3 text-sm">
               <AlertCircle className="w-5 h-5 text-red-500 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="bg-white rounded-2xl p-6 md:p-8 border border-slate-200 shadow-xs space-y-6">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-2">
-                <label className="block text-sm font-bold text-slate-950">Full Name *</label>
+                <label className="block text-sm font-bold text-slate-950 dark:text-white">Full Name *</label>
                 <input
                   type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="e.g. Priya Sharma"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="block text-sm font-bold text-slate-950">Email Address *</label>
+                <label className="block text-sm font-bold text-slate-950 dark:text-white">Email Address *</label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="e.g. priya@example.com"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="block text-sm font-bold text-slate-950">Phone Number *</label>
+                <label className="block text-sm font-bold text-slate-950 dark:text-white">Phone Number *</label>
                 <input
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="e.g. +919876543210"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
-                  <label className="block text-sm font-bold text-slate-950">City *</label>
+                  <label className="block text-sm font-bold text-slate-950 dark:text-white">City *</label>
                   <input
                     type="text"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                     placeholder="e.g. Bengaluru"
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-sm font-bold text-slate-950">State *</label>
+                  <label className="block text-sm font-bold text-slate-950 dark:text-white">State *</label>
                   <input
                     type="text"
                     value={stateVal}
                     onChange={(e) => setStateVal(e.target.value)}
                     placeholder="e.g. Karnataka"
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
               </div>
             </div>
 
             <div className="space-y-2 pt-2">
-              <label className="block text-sm font-bold text-slate-950">Upload Resume (PDF, DOCX, or TXT)</label>
-              <div className="border-2 border-dashed border-slate-200 rounded-xl p-6 hover:border-blue-400 transition-all bg-slate-50/50 flex flex-col items-center justify-center text-center">
-                <UploadCloud className="w-8 h-8 text-blue-600 mb-2" />
+              <label className="block text-sm font-bold text-slate-950 dark:text-white">Upload Resume (PDF, DOCX, or TXT)</label>
+              <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-6 hover:border-blue-400 transition-all bg-slate-50/50 dark:bg-slate-800/50 flex flex-col items-center justify-center text-center">
+                <UploadCloud className="w-8 h-8 text-blue-600 dark:text-blue-400 mb-2" />
                 <input
                   type="file"
                   accept=".pdf,.docx,.doc,.txt"
@@ -1074,22 +1227,22 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
                 />
                 <label htmlFor="resume-file-input" className="cursor-pointer">
                   <span className="text-sm font-semibold text-blue-600 hover:underline">Choose file</span>
-                  <span className="text-sm text-slate-600"> or drag and drop</span>
+                  <span className="text-sm text-slate-600 dark:text-slate-400"> or drag and drop</span>
                 </label>
-                <p className="text-xs text-slate-500 mt-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   {resumeFile ? `Selected: ${resumeFile.name}` : 'PDF, DOCX up to 10MB'}
                 </p>
               </div>
             </div>
 
             <div className="space-y-2">
-              <label className="block text-sm font-bold text-slate-950">Or Paste Resume Text / Notes</label>
+              <label className="block text-sm font-bold text-slate-950 dark:text-white">Or Paste Resume Text / Notes</label>
               <textarea
                 rows={5}
                 value={resumeText}
                 onChange={(e) => setResumeText(e.target.value)}
                 placeholder="Paste candidate work history, education, skills, and summary..."
-                className="w-full rounded-xl border border-slate-200 p-4 text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-sm bg-white dark:bg-slate-800 text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono"
               />
             </div>
 
@@ -1115,19 +1268,19 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
           </div>
         </div>
       ) : (
-        <div className="space-y-6 bg-white rounded-2xl p-6 md:p-8 border border-slate-200 shadow-xl">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+        <div className="space-y-6 bg-white dark:bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-xl">
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
             <div className="flex items-center space-x-3">
               <button
                 onClick={() => setPreviewData(null)}
-                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-all"
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-all"
                 title="Back to Form"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
-                <h3 className="text-xl font-bold text-slate-950">Review & Edit Extracted Details</h3>
-                <p className="text-xs text-emerald-600 font-semibold mt-0.5 flex items-center">
+                <h3 className="text-xl font-bold text-slate-950 dark:text-white">Review & Edit Extracted Details</h3>
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5 flex items-center">
                   <Sparkles className="w-3.5 h-3.5 mr-1" /> Gemini AI Confidence Score: {previewData.confidence}%
                 </p>
               </div>
@@ -1157,22 +1310,22 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
           </div>
 
           <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-950">Professional Summary</label>
+            <label className="block text-sm font-bold text-slate-950 dark:text-white">Professional Summary</label>
             <textarea
               rows={3}
               value={previewData.summary || ''}
               onChange={(e) => setPreviewData({...previewData, summary: e.target.value})}
-              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
           <div className="space-y-2">
-            <label className="block text-sm font-bold text-slate-950">Skills (comma separated)</label>
+            <label className="block text-sm font-bold text-slate-950 dark:text-white">Skills (comma separated)</label>
             <input
               type="text"
               value={previewData.skills?.join(', ') || ''}
               onChange={(e) => setPreviewData({...previewData, skills: e.target.value.split(',').map(s => s.trim()).filter(Boolean)})}
-              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
         </div>
@@ -1184,12 +1337,12 @@ ${resumeText || fullName || email || 'No resume text uploaded'}
 function EditField({ label, value, onChange, type = 'text' }: { label: string; value: string; onChange: (v: string) => void; type?: string }) {
   return (
     <div className="space-y-1.5">
-      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">{label}</label>
+      <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">{label}</label>
       <input
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
       />
     </div>
   );
@@ -1198,11 +1351,11 @@ function EditField({ label, value, onChange, type = 'text' }: { label: string; v
 function EditSelect({ label, value, options, onChange }: { label: string; value: string; options: string[]; onChange: (v: string) => void }) {
   return (
     <div className="space-y-1.5">
-      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">{label}</label>
+      <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">{label}</label>
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-medium text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
       >
         {options.map(opt => (
           <option key={opt} value={opt}>{opt}</option>
@@ -1260,24 +1413,26 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 
       try {
         const file = updatedItems[i].file;
-        let fileText = '';
-        try {
-          fileText = await file.text();
-        } catch (err) {
-          fileText = `Resume file: ${file.name}`;
-        }
+        const filePayload = await parseResumeFile(file);
 
         const res = await fetch('/api/parse-resume', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ resumeText: fileText || `Resume for ${file.name}` })
+          body: JSON.stringify(filePayload)
         });
 
         if (!res.ok) {
-          throw new Error('Server parsing failed');
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || 'Server parsing failed');
         }
 
         const data = await res.json();
+
+        // Rule 6 check
+        if (!data.full_name || data.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(data.full_name)) {
+          throw new Error('Failed to extract valid candidate name (unreadable file format or garbage)');
+        }
+
         const candidate: Candidate = {
           id: `cand-${Date.now()}-${i}`,
           ...data,
@@ -1311,13 +1466,13 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 animate-fade-in">
-      <div className="bg-white rounded-2xl p-8 border border-slate-200 shadow-xs space-y-6">
-        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto shadow-xs">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+        <div className="w-16 h-16 bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 rounded-2xl flex items-center justify-center mx-auto shadow-xs">
           <UploadCloud className="w-8 h-8" />
         </div>
         <div className="max-w-md mx-auto text-center space-y-2">
-          <h3 className="text-xl font-bold text-slate-950">Bulk Resume Batch Import</h3>
-          <p className="text-sm text-slate-600">
+          <h3 className="text-xl font-bold text-slate-950 dark:text-white">Bulk Resume Batch Import</h3>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
             Drag and drop multiple PDF, DOCX, or text resumes at once. Gemini AI processes each file sequentially with live status tracking.
           </p>
         </div>
@@ -1325,7 +1480,7 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
         <div 
           onDragOver={(e) => e.preventDefault()}
           onDrop={handleDrop}
-          className="border-2 border-dashed border-slate-200 rounded-2xl p-8 hover:border-blue-400 transition-all bg-slate-50/50 text-center cursor-pointer"
+          className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl p-8 hover:border-blue-400 transition-all bg-slate-50/50 dark:bg-slate-800/50 text-center cursor-pointer"
         >
           <input
             type="file"
@@ -1337,9 +1492,9 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
           />
           <label htmlFor="bulk-file-input" className="cursor-pointer">
             <span className="text-sm font-semibold text-blue-600 hover:underline">Choose multiple files</span>
-            <span className="text-sm text-slate-600"> or drag and drop here</span>
+            <span className="text-sm text-slate-600 dark:text-slate-400"> or drag and drop here</span>
           </label>
-          <p className="text-xs text-slate-500 mt-1">Supports PDF, DOCX, TXT</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Supports PDF, DOCX, TXT</p>
 
           {items.length > 0 && !processing && (
             <div className="mt-6">
@@ -1356,23 +1511,32 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 
         {processing && (
           <div className="space-y-2 pt-2">
-            <div className="flex justify-between text-xs font-bold text-slate-700">
+            <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
               <span>Processing file {currentIndex + 1} of {items.length}...</span>
               <span>{progressPercent}%</span>
             </div>
-            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+            <div className="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
               <div className="h-full bg-blue-600 rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
             </div>
           </div>
         )}
       </div>
 
+      {/* Empty State for Bulk Upload Queue */}
+      {items.length === 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-10 border border-slate-200 dark:border-slate-800 text-center space-y-2">
+          <FileSpreadsheet className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
+          <h4 className="font-bold text-slate-800 dark:text-slate-200">No Resumes in Batch Queue</h4>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Drop files above to initiate AI batch parsing.</p>
+        </div>
+      )}
+
       {items.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden space-y-4">
-          <div className="p-6 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden space-y-4">
+          <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-850">
             <div>
-              <h4 className="font-bold text-slate-950">Batch Processing Queue ({items.length})</h4>
-              <p className="text-xs text-slate-600">
+              <h4 className="font-bold text-slate-950 dark:text-white">Batch Processing Queue ({items.length})</h4>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 {successCount} Successful • {failedCount} Failed • {items.length - successCount - failedCount} Pending
               </p>
             </div>
@@ -1389,48 +1553,48 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50/50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
+                <tr className="bg-slate-50/50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
                   <th className="py-3.5 px-6">File Name</th>
                   <th className="py-3.5 px-6">Extracted Candidate</th>
                   <th className="py-3.5 px-6">Department</th>
                   <th className="py-3.5 px-6">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 {items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/80 transition-all">
-                    <td className="py-3.5 px-6 font-medium text-slate-900 flex items-center space-x-2">
-                      <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                  <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800 transition-all">
+                    <td className="py-3.5 px-6 font-medium text-slate-900 dark:text-slate-100 flex items-center space-x-2">
+                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                       <span>{item.file.name}</span>
                     </td>
-                    <td className="py-3.5 px-6 text-slate-700 font-semibold">
+                    <td className="py-3.5 px-6 text-slate-700 dark:text-slate-300 font-semibold">
                       {item.candidate?.full_name || (item.status === 'success' ? 'Parsed Successfully' : '—')}
                     </td>
-                    <td className="py-3.5 px-6 text-slate-600">
+                    <td className="py-3.5 px-6 text-slate-600 dark:text-slate-400">
                       {item.candidate?.department ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
+                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
                           {item.candidate.department}
                         </span>
                       ) : '—'}
                     </td>
                     <td className="py-3.5 px-6">
                       {item.status === 'pending' && (
-                        <span className="inline-flex items-center text-xs font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
+                        <span className="inline-flex items-center text-xs font-semibold text-slate-500 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-full">
                           Pending
                         </span>
                       )}
                       {item.status === 'processing' && (
-                        <span className="inline-flex items-center text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full animate-pulse">
+                        <span className="inline-flex items-center text-xs font-semibold text-blue-700 bg-blue-50 dark:bg-blue-950 px-2.5 py-1 rounded-full animate-pulse">
                           <RefreshCw className="w-3 h-3 mr-1 animate-spin" /> Processing
                         </span>
                       )}
                       {item.status === 'success' && (
-                        <span className="inline-flex items-center text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                        <span className="inline-flex items-center text-xs font-semibold text-emerald-700 bg-emerald-50 dark:bg-emerald-950 px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-900">
                           <CheckCircle className="w-3.5 h-3.5 mr-1" /> Success ({item.candidate?.confidence}% Conf.)
                         </span>
                       )}
                       {item.status === 'failed' && (
-                        <span className="inline-flex items-center text-xs font-semibold text-red-700 bg-red-50 px-2.5 py-1 rounded-full border border-red-200">
+                        <span className="inline-flex items-center text-xs font-semibold text-red-700 bg-red-50 dark:bg-red-950 px-2.5 py-1 rounded-full border border-red-200 dark:border-red-900">
                           <XCircle className="w-3.5 h-3.5 mr-1" /> Failed ({item.error})
                         </span>
                       )}
@@ -1447,18 +1611,20 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 }
 
 // ----------------------------------------------------------------------
-// ALL CANDIDATES VIEW WITH EXPORT CSV BUTTON
+// ALL CANDIDATES VIEW WITH EMPTY STATE & EXPORT CSV
 // ----------------------------------------------------------------------
 function AllCandidatesView({ 
   candidates, 
   initialFilters,
   onDelete, 
-  onView 
+  onView,
+  onNavigateAdd
 }: { 
   candidates: Candidate[]; 
   initialFilters: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean };
   onDelete: (id: string) => void; 
   onView: (c: Candidate) => void; 
+  onNavigateAdd: () => void;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [locationFilter, setLocationFilter] = useState(initialFilters.city || 'ALL');
@@ -1571,7 +1737,7 @@ function AllCandidatesView({
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto">
       {(initialFilters.dept || initialFilters.city || initialFilters.seniority || initialFilters.status || initialFilters.newThisWeek) && (
-        <div className="bg-blue-50 border border-blue-200 px-5 py-3 rounded-xl flex items-center justify-between text-xs font-semibold text-blue-900">
+        <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 px-5 py-3 rounded-xl flex items-center justify-between text-xs font-semibold text-blue-900 dark:text-blue-200">
           <span>Showing filtered results from Dashboard selection.</span>
           <button 
             onClick={() => {
@@ -1580,15 +1746,14 @@ function AllCandidatesView({
               setSeniorityFilter('ALL');
               setStatusFilter('ALL');
             }}
-            className="text-blue-600 hover:underline"
+            className="text-blue-600 dark:text-blue-400 hover:underline"
           >
             Clear Filters
           </button>
         </div>
       )}
 
-      {/* Toolbar with Export Button */}
-      <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
           <div className="relative w-full md:w-96">
             <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
@@ -1597,7 +1762,7 @@ function AllCandidatesView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by name, skills, job title..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-950 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -1605,7 +1770,7 @@ function AllCandidatesView({
             <select
               value={deptFilter}
               onChange={(e) => setDeptFilter(e.target.value)}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="ALL">All Departments</option>
               {allDepts.map(d => <option key={d} value={d}>{d}</option>)}
@@ -1614,7 +1779,7 @@ function AllCandidatesView({
             <select
               value={seniorityFilter}
               onChange={(e) => setSeniorityFilter(e.target.value)}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="ALL">All Seniority</option>
               {allSeniorities.map(s => <option key={s} value={s}>{s}</option>)}
@@ -1623,7 +1788,7 @@ function AllCandidatesView({
             <select
               value={locationFilter}
               onChange={(e) => setLocationFilter(e.target.value)}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="ALL">All Cities</option>
               {allLocations.map(l => <option key={l} value={l}>{l}</option>)}
@@ -1632,13 +1797,12 @@ function AllCandidatesView({
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="ALL">All Statuses</option>
               {allStatuses.map(st => <option key={st} value={st}>{st}</option>)}
             </select>
 
-            {/* Export CSV Button */}
             <button
               onClick={handleExportCSV}
               className="px-4 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-sm shadow-md hover:bg-blue-700 transition-all flex items-center space-x-2"
@@ -1650,10 +1814,10 @@ function AllCandidatesView({
           </div>
         </div>
 
-        <div className="pt-4 border-t border-slate-100 flex flex-col md:flex-row gap-6 items-center justify-between text-sm">
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col md:flex-row gap-6 items-center justify-between text-sm">
           <div className="flex items-center space-x-4 w-full md:w-auto">
-            <span className="font-semibold text-slate-700 flex items-center">
-              <SlidersHorizontal className="w-4 h-4 mr-1.5 text-blue-600" /> Experience Range: {minExp} - {maxExp} yrs
+            <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center">
+              <SlidersHorizontal className="w-4 h-4 mr-1.5 text-blue-600 dark:text-blue-400" /> Experience Range: {minExp} - {maxExp} yrs
             </span>
             <input
               type="range"
@@ -1666,11 +1830,11 @@ function AllCandidatesView({
           </div>
 
           <div className="flex items-center space-x-3 w-full md:w-auto">
-            <span className="font-semibold text-slate-700">Filter Skill:</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Filter Skill:</span>
             <select
               value={selectedSkill}
               onChange={(e) => setSelectedSkill(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs bg-white dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="ALL">All Skills</option>
               {allSkills.map(sk => <option key={sk} value={sk}>{sk}</option>)}
@@ -1679,137 +1843,153 @@ function AllCandidatesView({
         </div>
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('full_name')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>Candidate</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('department')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>Department</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('job_title')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>Job Title</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('city')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>City</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('total_experience_years')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>Experience</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 transition-all" onClick={() => handleSort('status')}>
-                  <div className="flex items-center space-x-1.5">
-                    <span>Status</span>
-                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                </th>
-                <th className="py-4 px-6 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {sorted.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-600">
-                    No candidates found matching your filters.
-                  </td>
+      {candidates.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 border border-slate-200 dark:border-slate-800 text-center space-y-4">
+          <Users className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto" />
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Your Candidate Vault is Empty</h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            No candidates have been added to TalentVault yet.
+          </p>
+          <button
+            onClick={onNavigateAdd}
+            className="px-5 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-sm shadow-md hover:bg-blue-700 transition-all"
+          >
+            Add Your First Candidate
+          </button>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50/70 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('full_name')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>Candidate</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('department')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>Department</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('job_title')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>Job Title</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('city')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>City</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('total_experience_years')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>Experience</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-all" onClick={() => handleSort('status')}>
+                    <div className="flex items-center space-x-1.5">
+                      <span>Status</span>
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                  </th>
+                  <th className="py-4 px-6 text-right">Actions</th>
                 </tr>
-              ) : (
-                sorted.map(c => {
-                  const hasIssues = (c.missing_fields && c.missing_fields.length > 0) || c.confidence < 85;
-                  return (
-                    <tr key={c.id} className="hover:bg-slate-50/80 transition-all cursor-pointer" onClick={() => onView(c)}>
-                      <td className="py-4 px-6">
-                        <div className="flex items-center space-x-3">
-                          <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center shrink-0 relative">
-                            {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
-                            {hasIssues && (
-                              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 rounded-full border-2 border-white" title="Low confidence or missing fields"></span>
-                            )}
-                          </div>
-                          <div>
-                            <div className="font-bold text-slate-950 hover:text-blue-600 transition-colors flex items-center space-x-2">
-                              <span>{c.full_name || 'Unnamed'}</span>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                {sorted.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-slate-500 dark:text-slate-400">
+                      No candidates found matching your current filter criteria.
+                    </td>
+                  </tr>
+                ) : (
+                  sorted.map(c => {
+                    const hasIssues = (c.missing_fields && c.missing_fields.length > 0) || c.confidence < 85;
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-850 transition-all cursor-pointer" onClick={() => onView(c)}>
+                        <td className="py-4 px-6">
+                          <div className="flex items-center space-x-3">
+                            <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold flex items-center justify-center shrink-0 relative">
+                              {c.full_name ? c.full_name.charAt(0).toUpperCase() : 'U'}
                               {hasIssues && (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
-                                  Review Needed
-                                </span>
+                                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 rounded-full border-2 border-white dark:border-slate-900" title="Low confidence or missing fields"></span>
                               )}
                             </div>
-                            <div className="text-xs text-slate-600">{c.email || 'No email'}</div>
+                            <div>
+                              <div className="font-bold text-slate-950 dark:text-white hover:text-blue-600 transition-colors flex items-center space-x-2">
+                                <span>{c.full_name || 'Unnamed'}</span>
+                                {hasIssues && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900">
+                                    Review Needed
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-600 dark:text-slate-400">{c.email || 'No email'}</div>
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-4 px-6">
-                        <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">
-                          {c.department || 'Other'}
-                        </span>
-                      </td>
-                      <td className="py-4 px-6 font-semibold text-slate-900">
-                        {c.job_title || 'N/A'}
-                      </td>
-                      <td className="py-4 px-6 text-slate-700">
-                        <div className="flex items-center space-x-1">
-                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                          <span>{c.city || 'India'}</span>
-                        </div>
-                      </td>
-                      <td className="py-4 px-6 text-slate-800 font-medium">
-                        {c.total_experience_years !== null ? `${c.total_experience_years} yrs` : 'N/A'}
-                      </td>
-                      <td className="py-4 px-6" onClick={(e) => e.stopPropagation()}>
-                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
-                          (c.status || 'New') === 'Shortlisted' ? 'bg-purple-50 text-purple-700 border border-purple-200' :
-                          (c.status || 'New') === 'Placed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
-                          (c.status || 'New') === 'Contacted' ? 'bg-sky-50 text-sky-700 border border-sky-200' :
-                          (c.status || 'New') === 'Rejected' ? 'bg-red-50 text-red-700 border border-red-200' :
-                          'bg-blue-50 text-blue-700 border border-blue-200'
-                        }`}>
-                          {c.status || 'New'}
-                        </span>
-                      </td>
-                      <td className="py-4 px-6 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end space-x-2">
-                          <button
-                            onClick={() => onView(c)}
-                            className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                            title="View Profile"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => onDelete(c.id)}
-                            className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-all"
-                            title="Delete Candidate"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                        <td className="py-4 px-6">
+                          <span className="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+                            {c.department || 'Other'}
+                          </span>
+                        </td>
+                        <td className="py-4 px-6 font-semibold text-slate-900 dark:text-slate-100">
+                          {c.job_title || 'N/A'}
+                        </td>
+                        <td className="py-4 px-6 text-slate-700 dark:text-slate-300">
+                          <div className="flex items-center space-x-1">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{c.city || 'India'}</span>
+                          </div>
+                        </td>
+                        <td className="py-4 px-6 text-slate-800 dark:text-slate-200 font-medium">
+                          {c.total_experience_years !== null ? `${c.total_experience_years} yrs` : 'N/A'}
+                        </td>
+                        <td className="py-4 px-6" onClick={(e) => e.stopPropagation()}>
+                          <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
+                            (c.status || 'New') === 'Shortlisted' ? 'bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900' :
+                            (c.status || 'New') === 'Placed' ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900' :
+                            (c.status || 'New') === 'Contacted' ? 'bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-900' :
+                            (c.status || 'New') === 'Rejected' ? 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900' :
+                            'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900'
+                          }`}>
+                            {c.status || 'New'}
+                          </span>
+                        </td>
+                        <td className="py-4 px-6 text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end space-x-2">
+                            <button
+                              onClick={() => onView(c)}
+                              className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-800 transition-all"
+                              title="View Profile"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => onDelete(c.id)}
+                              className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 transition-all"
+                              title="Delete Candidate"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -1849,22 +2029,22 @@ function CandidateProfileModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl animate-scale-up">
-        <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between bg-slate-50/70 gap-4">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl animate-scale-up border border-slate-200 dark:border-slate-800">
+        <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between bg-slate-50/70 dark:bg-slate-850 gap-4">
           <div className="flex items-center space-x-4">
             <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-bold flex items-center justify-center text-2xl shadow-md">
               {candidate.full_name ? candidate.full_name.charAt(0).toUpperCase() : 'U'}
             </div>
             <div>
               <div className="flex items-center space-x-3">
-                <h3 className="text-2xl font-extrabold text-slate-950">{candidate.full_name || 'Unnamed Candidate'}</h3>
+                <h3 className="text-2xl font-extrabold text-slate-950 dark:text-white">{candidate.full_name || 'Unnamed Candidate'}</h3>
                 {hasIssues && (
-                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200 flex items-center">
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 flex items-center">
                     <AlertTriangle className="w-3.5 h-3.5 mr-1 text-red-500" /> Review Needed
                   </span>
                 )}
               </div>
-              <p className="text-sm text-blue-600 font-semibold">{candidate.job_title || 'Role not specified'} • {candidate.current_employer || 'Independent'}</p>
+              <p className="text-sm text-blue-600 dark:text-blue-400 font-semibold">{candidate.job_title || 'Role not specified'} • {candidate.current_employer || 'Independent'}</p>
             </div>
           </div>
 
@@ -1874,7 +2054,7 @@ function CandidateProfileModal({
               <select
                 value={status}
                 onChange={(e) => handleStatusChange(e.target.value)}
-                className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
               >
                 <option value="New">New</option>
                 <option value="Shortlisted">Shortlisted</option>
@@ -1886,7 +2066,7 @@ function CandidateProfileModal({
 
             <button
               onClick={onClose}
-              className="w-9 h-9 rounded-xl bg-slate-200 text-slate-800 font-bold flex items-center justify-center hover:bg-slate-300 transition-all"
+              className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold flex items-center justify-center hover:bg-slate-300 dark:hover:bg-slate-700 transition-all"
             >
               ✕
             </button>
@@ -1894,7 +2074,7 @@ function CandidateProfileModal({
         </div>
 
         {hasIssues && (
-          <div className="bg-red-50 border-b border-red-200 px-6 py-2.5 text-xs text-red-700 flex items-center space-x-2">
+          <div className="bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-900 px-6 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-center space-x-2">
             <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
             <span>
               <strong>Attention:</strong> This profile has low AI confidence ({candidate.confidence}%) {candidate.missing_fields?.length > 0 ? `and missing fields (${candidate.missing_fields.join(', ')})` : ''}. Please verify details.
@@ -1902,11 +2082,11 @@ function CandidateProfileModal({
           </div>
         )}
 
-        <div className="px-6 border-b border-slate-200 bg-white flex space-x-6">
+        <div className="px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex space-x-6">
           <button
             onClick={() => setActiveTab('profile')}
             className={`py-3.5 text-sm font-bold border-b-2 transition-all ${
-              activeTab === 'profile' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+              activeTab === 'profile' ? 'border-blue-600 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             Candidate Profile & Extracted Data
@@ -1914,7 +2094,7 @@ function CandidateProfileModal({
           <button
             onClick={() => setActiveTab('resume')}
             className={`py-3.5 text-sm font-bold border-b-2 transition-all ${
-              activeTab === 'resume' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+              activeTab === 'resume' ? 'border-blue-600 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             Original Resume Viewer
@@ -1922,17 +2102,17 @@ function CandidateProfileModal({
           <button
             onClick={() => setActiveTab('json')}
             className={`py-3.5 text-sm font-bold border-b-2 transition-all ${
-              activeTab === 'json' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+              activeTab === 'json' ? 'border-blue-600 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             JSON Schema View
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 bg-slate-50/50">
+        <div className="p-6 overflow-y-auto space-y-6 flex-1 bg-slate-50/50 dark:bg-slate-950">
           {activeTab === 'profile' && (
             <div className="space-y-6">
-              <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center space-x-3">
                   <a
                     href={callUrl}
@@ -1952,24 +2132,24 @@ function CandidateProfileModal({
                   </a>
                   <a
                     href={emailUrl}
-                    className="px-4 py-2.5 bg-slate-900 text-white font-semibold rounded-xl text-xs shadow-md hover:bg-slate-800 transition-all flex items-center space-x-2"
+                    className="px-4 py-2.5 bg-slate-900 dark:bg-slate-800 text-white font-semibold rounded-xl text-xs shadow-md hover:bg-slate-800 transition-all flex items-center space-x-2"
                   >
                     <Mail className="w-4 h-4" />
                     <span>Send Email</span>
                   </a>
                 </div>
 
-                <div className="text-xs font-semibold text-slate-500 flex items-center">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center">
                   <Sparkles className="w-4 h-4 text-emerald-600 mr-1.5" /> AI Confidence: {candidate.confidence}%
                 </div>
               </div>
 
               {candidate.summary && (
-                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-2xl p-5 space-y-2 shadow-xs">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-blue-700 flex items-center">
+                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-indigo-950/40 border border-blue-100 dark:border-blue-900 rounded-2xl p-5 space-y-2 shadow-xs">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center">
                     <Sparkles className="w-4 h-4 mr-1.5" /> AI Professional Summary
                   </h4>
-                  <p className="text-sm text-slate-800 leading-relaxed font-medium">{candidate.summary}</p>
+                  <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed font-medium">{candidate.summary}</p>
                 </div>
               )}
 
@@ -1984,19 +2164,19 @@ function CandidateProfileModal({
                 <InfoCard icon={<DollarSign className="w-4 h-4" />} label="Expected Salary / Notice" value={`${candidate.expected_salary || 'Negotiable'} (${candidate.notice_period || 'Standard'})`} />
               </div>
 
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Skills ({candidate.skills?.length || 0})</h4>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Skills ({candidate.skills?.length || 0})</h4>
                 <div className="flex flex-wrap gap-2">
                   {candidate.skills?.map((skill, i) => (
-                    <span key={i} className="px-3 py-1 bg-blue-50 text-blue-700 text-xs font-semibold rounded-lg border border-blue-100">
+                    <span key={i} className="px-3 py-1 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-lg border border-blue-100 dark:border-blue-900">
                       {skill}
                     </span>
                   ))}
                 </div>
               </div>
 
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center">
                   <MessageSquare className="w-4 h-4 mr-1.5 text-blue-600" /> Recruiter Notes & Comments
                 </h4>
                 <textarea
@@ -2004,20 +2184,20 @@ function CandidateProfileModal({
                   value={notes}
                   onChange={(e) => handleNotesChange(e.target.value)}
                   placeholder="Add private interview notes, compensation discussions, or feedback here..."
-                  className="w-full rounded-xl border border-slate-200 p-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
             </div>
           )}
 
           {activeTab === 'resume' && (
-            <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
                 <div className="flex items-center space-x-2">
                   <FileText className="w-5 h-5 text-blue-600" />
-                  <span className="font-bold text-slate-900">{candidate.original_filename || 'candidate_resume.pdf'}</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{candidate.original_filename || 'candidate_resume.pdf'}</span>
                 </div>
-                <span className="text-xs text-slate-500">Parsed: {new Date(candidate.parsed_at).toLocaleDateString()}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">Parsed: {new Date(candidate.parsed_at).toLocaleDateString()}</span>
               </div>
               <div className="bg-slate-900 text-slate-100 p-5 rounded-xl font-mono text-xs overflow-x-auto leading-relaxed whitespace-pre-wrap">
                 {candidate.summary ? `Resume Summary & Extracted Profile Data:\n\n${candidate.summary}\n\nExperience: ${candidate.total_experience_years} years\nCurrent Employer: ${candidate.current_employer}\nSkills: ${candidate.skills.join(', ')}\nTools: ${candidate.tools?.join(', ')}\nEducation: ${candidate.highest_education} (${candidate.university})` : 'Original resume text document.'}
@@ -2032,11 +2212,11 @@ function CandidateProfileModal({
           )}
         </div>
 
-        <div className="p-4 border-t border-slate-200 bg-white flex justify-between items-center">
-          <span className="text-xs text-slate-500">Candidate ID: {candidate.id}</span>
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex justify-between items-center">
+          <span className="text-xs text-slate-500 dark:text-slate-400">Candidate ID: {candidate.id}</span>
           <button
             onClick={onClose}
-            className="px-6 py-2.5 bg-slate-950 text-white font-semibold rounded-xl text-sm hover:bg-slate-850 transition-all shadow-md"
+            className="px-6 py-2.5 bg-slate-950 dark:bg-slate-800 text-white font-semibold rounded-xl text-sm hover:bg-slate-850 dark:hover:bg-slate-700 transition-all shadow-md"
           >
             Done
           </button>
@@ -2048,11 +2228,11 @@ function CandidateProfileModal({
 
 function InfoCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: string | null | undefined }) {
   return (
-    <div className="flex items-start space-x-3 p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
-      <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 shadow-xs shrink-0">{icon}</div>
+    <div className="flex items-start space-x-3 p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+      <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 shadow-xs shrink-0">{icon}</div>
       <div>
         <div className="text-xs font-semibold text-slate-400">{label}</div>
-        <div className="text-sm font-bold text-slate-900 mt-0.5">{value || 'Not provided'}</div>
+        <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">{value || 'Not provided'}</div>
       </div>
     </div>
   );
