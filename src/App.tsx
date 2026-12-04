@@ -510,6 +510,14 @@ export default function App() {
     showToast(`Invite link copied to clipboard for ${inv.email}!`);
   };
 
+  const handleShareWhatsApp = (inv: any) => {
+    const inviteLink = `${window.location.origin}?email=${encodeURIComponent(inv.email)}`;
+    const roleName = inv.role === 'admin' ? 'Admin' : 'Recruiter';
+    const message = `Hi, you have been invited to join InTakeX as ${roleName}. Open ${inviteLink} and sign in with ${inv.email}.`;
+    const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
+    window.open(whatsappUrl, '_blank');
+  };
+
   const handleRemoveInvite = async (inviteId: string) => {
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can remove invites.');
@@ -1001,6 +1009,7 @@ export default function App() {
               onRemoveInvite={handleRemoveInvite}
               onResendInvite={handleResendInvite}
               onCopyLink={handleCopyInviteLink}
+              onWhatsApp={handleShareWhatsApp}
               onUpdateRole={handleUpdateStaffRole} 
             />
           )}
@@ -2769,6 +2778,7 @@ function TeamManagementView({
   onRemoveInvite,
   onResendInvite,
   onCopyLink,
+  onWhatsApp,
   onUpdateRole 
 }: { 
   teamMembers: any[]; 
@@ -2780,6 +2790,7 @@ function TeamManagementView({
   onRemoveInvite: (inviteId: string) => void;
   onResendInvite: (inv: any) => void;
   onCopyLink: (inv: any) => void;
+  onWhatsApp: (inv: any) => void;
   onUpdateRole: (uid: string, newRole: 'admin' | 'recruiter') => void; 
 }) {
   const [inviteEmail, setInviteEmail] = useState('');
@@ -2866,13 +2877,21 @@ function TeamManagementView({
                       {inv.role === 'admin' ? 'Admin' : 'Recruiter'}
                     </span>
                     {userRole === 'admin' && (
-                      <button
-                        onClick={() => onRemoveInvite(inv.id)}
-                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all"
-                        title="Cancel Invite"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center space-x-2">
+                        <button
+                          onClick={() => onWhatsApp(inv)}
+                          className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-all"
+                        >
+                          Share via WhatsApp
+                        </button>
+                        <button
+                          onClick={() => onRemoveInvite(inv.id)}
+                          className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all"
+                          title="Cancel Invite"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
