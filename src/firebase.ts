@@ -9,6 +9,9 @@ import {
   signOut, 
   onAuthStateChanged,
   updateProfile,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
   User 
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
@@ -29,6 +32,9 @@ export {
   signOut,
   onAuthStateChanged,
   updateProfile,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
   ref,
   uploadBytes,
   getDownloadURL

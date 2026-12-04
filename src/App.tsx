@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import mammoth from 'mammoth';
-import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, User } from './firebase';
+import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, User } from './firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 'firebase/firestore';
 import { 
   LayoutDashboard, 
@@ -142,6 +142,26 @@ export default function App() {
   const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [invites, setInvites] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (isSignInWithEmailLink(auth, window.location.href)) {
+      let email = window.localStorage.getItem('emailForSignIn');
+      if (!email) {
+        email = window.prompt('Please provide your email for confirmation');
+      }
+      if (email) {
+        signInWithEmailLink(auth, email, window.location.href)
+          .then(() => {
+            window.localStorage.removeItem('emailForSignIn');
+            showToast('Successfully signed in via email link!');
+          })
+          .catch((error) => {
+            console.error('Error signing in with email link:', error);
+            showToast(error.message || 'Failed to sign in with email link.');
+          });
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!firebaseUser) {
@@ -439,21 +459,55 @@ export default function App() {
       return;
     }
     try {
+      const cleanEmail = email.trim().toLowerCase();
       const inviteId = `invite-${Date.now()}`;
       const inviteData = {
         id: inviteId,
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         role,
         invitedBy: firebaseUser?.email || 'Admin',
         createdAt: new Date().toISOString(),
         status: 'pending'
       };
       await setDoc(doc(db, 'teams', 'default-team', 'invites', inviteId), inviteData);
-      showToast(`Successfully invited ${email} as ${role}!`);
+
+      const actionCodeSettings = {
+        url: window.location.origin,
+        handleCodeInApp: true
+      };
+      await sendSignInLinkToEmail(auth, cleanEmail, actionCodeSettings);
+      window.localStorage.setItem('emailForSignIn', cleanEmail);
+
+      showToast(`Invitation sent to ${cleanEmail}`);
     } catch (e: any) {
       console.error(e);
-      showToast('Error sending staff invite.');
+      showToast(e.message || 'Error sending staff invite.');
     }
+  };
+
+  const handleResendInvite = async (inv: any) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can resend invites.');
+      return;
+    }
+    try {
+      const actionCodeSettings = {
+        url: window.location.origin,
+        handleCodeInApp: true
+      };
+      await sendSignInLinkToEmail(auth, inv.email, actionCodeSettings);
+      window.localStorage.setItem('emailForSignIn', inv.email);
+      showToast(`Invitation sent to ${inv.email}`);
+    } catch (e: any) {
+      console.error(e);
+      showToast(e.message || 'Error resending invite.');
+    }
+  };
+
+  const handleCopyInviteLink = (inv: any) => {
+    const inviteLink = `${window.location.origin}?email=${encodeURIComponent(inv.email)}`;
+    navigator.clipboard.writeText(inviteLink);
+    showToast(`Invite link copied to clipboard for ${inv.email}!`);
   };
 
   const handleRemoveInvite = async (inviteId: string) => {
@@ -945,6 +999,8 @@ export default function App() {
               onAddMember={handleAddStaffMember} 
               onRemoveMember={handleRemoveStaffMember} 
               onRemoveInvite={handleRemoveInvite}
+              onResendInvite={handleResendInvite}
+              onCopyLink={handleCopyInviteLink}
               onUpdateRole={handleUpdateStaffRole} 
             />
           )}
@@ -2711,6 +2767,8 @@ function TeamManagementView({
   onAddMember, 
   onRemoveMember, 
   onRemoveInvite,
+  onResendInvite,
+  onCopyLink,
   onUpdateRole 
 }: { 
   teamMembers: any[]; 
@@ -2720,6 +2778,8 @@ function TeamManagementView({
   onAddMember: (email: string, role: 'admin' | 'recruiter') => void; 
   onRemoveMember: (uid: string) => void; 
   onRemoveInvite: (inviteId: string) => void;
+  onResendInvite: (inv: any) => void;
+  onCopyLink: (inv: any) => void;
   onUpdateRole: (uid: string, newRole: 'admin' | 'recruiter') => void; 
 }) {
   const [inviteEmail, setInviteEmail] = useState('');
