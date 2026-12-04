@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import mammoth from 'mammoth';
+import { auth, googleProvider, db, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, User } from './firebase';
+import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -51,7 +53,8 @@ import {
   X,
   Lock,
   LogOut,
-  UserCheck
+  UserCheck,
+  Play
 } from 'lucide-react';
 
 export interface Candidate {
@@ -83,6 +86,7 @@ export interface Candidate {
   original_filename?: string;
   status?: string;
   notes?: string;
+  userId?: string;
 }
 
 const INITIAL_CANDIDATES: Candidate[] = [];
@@ -99,13 +103,26 @@ function InTakeXLogo({ className = "w-8 h-8" }: { className?: string }) {
 }
 
 export default function App() {
-  // Authentication state
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('intakex_auth') === 'true' || localStorage.getItem('talentvault_auth') === 'true';
-  });
-  const [loginEmail, setLoginEmail] = useState('staff@intakex.in');
-  const [loginPassword, setLoginPassword] = useState('recruit2026');
-  const [loginError, setLoginError] = useState<string | null>(null);
+  // Firebase Auth state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authInitializing, setAuthInitializing] = useState(true);
+
+  // Auth screen state
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot'>('login');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSuccess, setAuthSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user: User | null) => {
+      setFirebaseUser(user);
+      setAuthInitializing(false);
+    });
+    return () => unsubscribe();
+  }, []);
 
   // Dark mode state
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -119,28 +136,27 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [candidates, setCandidates] = useState<Candidate[]>(() => {
-    let saved = localStorage.getItem('intakex_candidates');
-    if (!saved) {
-      saved = localStorage.getItem('talentvault_candidates');
+  // Firestore candidates sync
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+
+  useEffect(() => {
+    if (!firebaseUser) {
+      setCandidates([]);
+      return;
     }
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        // Remove Priya Sharma, Amit Verma, and any old mock data
-        const filtered = parsed.filter((c: any) => 
-          c.id !== 'cand-1' && 
-          c.id !== 'cand-2' && 
-          c.full_name !== 'Priya Sharma' && 
-          c.full_name !== 'Amit Verma'
-        );
-        return filtered;
-      } catch (e) {
-        console.error('Failed to parse saved candidates', e);
-      }
-    }
-    return [];
-  });
+    const colRef = collection(db, 'candidates');
+    const unsubscribe = onSnapshot(colRef, (snapshot) => {
+      const loaded: Candidate[] = [];
+      snapshot.forEach((docSnap) => {
+        loaded.push({ id: docSnap.id, ...docSnap.data() } as Candidate);
+      });
+      loaded.sort((a, b) => new Date(b.parsed_at).getTime() - new Date(a.parsed_at).getTime());
+      setCandidates(loaded);
+    }, (err) => {
+      console.error('Firestore snapshot error:', err);
+    });
+    return () => unsubscribe();
+  }, [firebaseUser]);
 
   const [initialFilters, setInitialFilters] = useState<{
     dept?: string;
@@ -149,10 +165,6 @@ export default function App() {
     status?: string;
     newThisWeek?: boolean;
   }>({});
-
-  useEffect(() => {
-    localStorage.setItem('intakex_candidates', JSON.stringify(candidates));
-  }, [candidates]);
 
   const [toast, setToast] = useState<string | null>(null);
 
@@ -165,25 +177,62 @@ export default function App() {
   const [pendingCandidate, setPendingCandidate] = useState<Candidate | null>(null);
   const [duplicateMatch, setDuplicateMatch] = useState<Candidate | null>(null);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginEmail || !loginPassword) {
-      setLoginError('Please enter email and password.');
+    setAuthError(null);
+    setAuthSuccess(null);
+    if (!emailInput || (authMode !== 'forgot' && !passwordInput)) {
+      setAuthError('Please fill in all required fields.');
       return;
     }
-    // Accept valid staff credentials
-    setIsAuthenticated(true);
-    localStorage.setItem('intakex_auth', 'true');
-    showToast('Successfully logged in as authorized staff.');
+    setAuthLoading(true);
+    try {
+      if (authMode === 'login') {
+        await signInWithEmailAndPassword(auth, emailInput, passwordInput);
+        showToast('Successfully logged in!');
+      } else if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, emailInput, passwordInput);
+        if (nameInput.trim() && cred.user) {
+          await updateProfile(cred.user, { displayName: nameInput.trim() });
+        }
+        showToast('Account created successfully!');
+      } else if (authMode === 'forgot') {
+        await sendPasswordResetEmail(auth, emailInput);
+        setAuthSuccess('Password reset email sent! Check your inbox.');
+      }
+    } catch (err: any) {
+      console.error(err);
+      let msg = err.message || 'Authentication failed.';
+      if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
+        msg = 'Invalid email or password.';
+      } else if (err.code === 'auth/email-already-in-use') {
+        msg = 'This email address is already in use. Please log in.';
+      } else if (err.code === 'auth/weak-password') {
+        msg = 'Password should be at least 6 characters.';
+      }
+      setAuthError(msg);
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
-  const handleLogout = () => {
-    setIsAuthenticated(false);
-    localStorage.removeItem('intakex_auth');
-    showToast('Logged out securely.');
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Successfully signed in with Google!');
+    } catch (err: any) {
+      console.error(err);
+      if (err.code !== 'auth/popup-closed-by-user') {
+        setAuthError(err.message || 'Google sign-in failed.');
+      }
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
-  const handleAttemptAddCandidate = (newCandidate: Candidate) => {
+  const handleAttemptAddCandidate = async (newCandidate: Candidate) => {
     const duplicate = candidates.find(c => {
       const emailMatch = newCandidate.email && c.email && c.email.toLowerCase() === newCandidate.email.toLowerCase();
       const phoneMatch = newCandidate.phone && c.phone && c.phone.replace(/[^0-9]/g, '') === newCandidate.phone.replace(/[^0-9]/g, '');
@@ -194,29 +243,37 @@ export default function App() {
       setPendingCandidate(newCandidate);
       setDuplicateMatch(duplicate);
     } else {
-      setCandidates(prev => [{ ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '' }, ...prev]);
-      showToast(`Successfully saved ${newCandidate.full_name || 'Candidate'} to vault!`);
-      setActiveTab('all');
+      const candidateToSave = { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId: firebaseUser?.uid || '' };
+      try {
+        await setDoc(doc(db, 'candidates', candidateToSave.id), candidateToSave);
+        showToast(`Successfully saved ${candidateToSave.full_name || 'Candidate'} to vault!`);
+        setActiveTab('all');
+      } catch (err: any) {
+        console.error(err);
+        showToast('Error saving candidate to database.');
+      }
     }
   };
 
-  const handleMergeDuplicate = () => {
+  const handleMergeDuplicate = async () => {
     if (!pendingCandidate || !duplicateMatch) return;
-    setCandidates(prev => prev.map(c => {
-      if (c.id === duplicateMatch.id) {
-        return {
-          ...c,
-          ...pendingCandidate,
-          id: c.id,
-          notes: c.notes || pendingCandidate.notes
-        };
-      }
-      return c;
-    }));
-    showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
-    setPendingCandidate(null);
-    setDuplicateMatch(null);
-    setActiveTab('all');
+    const merged = {
+      ...duplicateMatch,
+      ...pendingCandidate,
+      id: duplicateMatch.id,
+      notes: duplicateMatch.notes || pendingCandidate.notes,
+      userId: firebaseUser?.uid || ''
+    };
+    try {
+      await setDoc(doc(db, 'candidates', merged.id), merged);
+      showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
+      setPendingCandidate(null);
+      setDuplicateMatch(null);
+      setActiveTab('all');
+    } catch (err: any) {
+      console.error(err);
+      showToast('Error merging duplicate candidate.');
+    }
   };
 
   const handleSkipDuplicate = () => {
@@ -225,10 +282,25 @@ export default function App() {
     setDuplicateMatch(null);
   };
 
-  const handleUpdateCandidate = (updated: Candidate) => {
-    setCandidates(prev => prev.map(c => c.id === updated.id ? updated : c));
-    setSelectedCandidate(updated);
-    showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
+  const handleDeleteCandidate = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'candidates', id));
+      showToast('Candidate deleted from vault.');
+    } catch (err: any) {
+      console.error(err);
+      showToast('Error deleting candidate.');
+    }
+  };
+
+  const handleUpdateCandidate = async (updated: Candidate) => {
+    try {
+      await setDoc(doc(db, 'candidates', updated.id), { ...updated, userId: firebaseUser?.uid || '' }, { merge: true });
+      setSelectedCandidate(updated);
+      showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
+    } catch (err: any) {
+      console.error(err);
+      showToast('Error updating candidate.');
+    }
   };
 
   const handleNavigateWithFilter = (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => {
@@ -236,8 +308,19 @@ export default function App() {
     setActiveTab('all');
   };
 
-  // If not authenticated, show login screen
-  if (!isAuthenticated) {
+  if (authInitializing) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center font-sans">
+        <div className="flex flex-col items-center space-y-4">
+          <RefreshCw className="w-8 h-8 text-blue-500 animate-spin" />
+          <p className="text-sm font-medium text-slate-400">Loading InTakeX...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // If not authenticated, show Firebase login screen
+  if (!firebaseUser) {
     return (
       <div className={`min-h-screen ${darkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex items-center justify-center p-4 font-sans`}>
         <div className="absolute top-6 right-6">
@@ -261,44 +344,147 @@ export default function App() {
             </p>
           </div>
 
-          {loginError && (
-            <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-xs flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
-              <span>{loginError}</span>
+          {authError && (
+            <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                <span>{authError}</span>
+              </div>
+              {authError.includes('already in use') && (
+                <button
+                  type="button"
+                  onClick={() => { setAuthMode('login'); setAuthError(null); }}
+                  className="font-bold underline ml-2 hover:text-red-900 dark:hover:text-red-200 shrink-0"
+                >
+                  Sign In
+                </button>
+              )}
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-4">
+          {authSuccess && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 px-4 py-3 rounded-xl text-xs flex items-center space-x-2">
+              <CheckCircle className="w-4 h-4 shrink-0 text-emerald-500" />
+              <span>{authSuccess}</span>
+            </div>
+          )}
+
+          <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+            <button
+              onClick={() => { setAuthMode('login'); setAuthError(null); setAuthSuccess(null); }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all ${authMode === 'login' ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}`}
+            >
+              Sign In
+            </button>
+            <button
+              onClick={() => { setAuthMode('signup'); setAuthError(null); setAuthSuccess(null); }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all ${authMode === 'signup' ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            {authMode === 'signup' && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Full Name</label>
+                <input
+                  type="text"
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="Priya Sharma"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Staff Email</label>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Email Address</label>
               <input
                 type="email"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
                 placeholder="staff@intakex.in"
                 className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Password / Access Code</label>
-              <input
-                type="password"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
+            {authMode !== 'forgot' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Password</label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => { setAuthMode('forgot'); setAuthError(null); setAuthSuccess(null); }}
+                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
-              className="w-full py-3.5 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center justify-center space-x-2 text-sm"
+              disabled={authLoading}
+              className="w-full py-3.5 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center justify-center space-x-2 text-sm disabled:opacity-50"
             >
-              <UserCheck className="w-4 h-4" />
-              <span>Authorized Staff Login</span>
+              {authLoading ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <UserCheck className="w-4 h-4" />
+              )}
+              <span>
+                {authMode === 'login' && 'Sign In'}
+                {authMode === 'signup' && 'Create Account'}
+                {authMode === 'forgot' && 'Send Reset Email'}
+              </span>
             </button>
           </form>
+
+          {authMode !== 'forgot' && (
+            <>
+              <div className="relative flex py-2 items-center">
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                <span className="flex-shrink mx-4 text-xs text-slate-400 uppercase font-semibold">Or</span>
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+              </div>
+
+              <button
+                onClick={handleGoogleSignIn}
+                disabled={authLoading}
+                className="w-full py-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-xl text-sm shadow-sm hover:bg-slate-50 dark:hover:bg-slate-750 transition-all flex items-center justify-center space-x-2 disabled:opacity-50"
+              >
+                <svg className="w-4 h-4" viewBox="0 0 24 24">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"/>
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.15v3.15C3.15 21.32 7.23 24 12 24z"/>
+                  <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.15C.42 8.05 0 9.71 0 12s.42 3.95 1.15 5.42l4.13-3.15z"/>
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.23 0 3.15 2.68 1.15 6.58l4.13 3.15c.95-2.83 3.6-4.98 6.72-4.98z"/>
+                </svg>
+                <span>Sign in with Google</span>
+              </button>
+            </>
+          )}
+
+          {authMode === 'forgot' && (
+            <div className="text-center">
+              <button
+                onClick={() => { setAuthMode('login'); setAuthError(null); setAuthSuccess(null); }}
+                className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+              >
+                Back to Sign In
+              </button>
+            </div>
+          )}
 
           <p className="text-[11px] text-center text-slate-400">
             Protected area. Authorized Indian recruitment staffing personnel only.
@@ -349,12 +535,27 @@ export default function App() {
           <SidebarButton active={activeTab === 'bulk'} onClick={() => { setActiveTab('bulk'); setMobileMenuOpen(false); }} icon={<UploadCloud className="w-5 h-5" />} label="Bulk Upload" />
           <SidebarButton active={activeTab === 'match'} onClick={() => { setActiveTab('match'); setMobileMenuOpen(false); }} icon={<Target className="w-5 h-5" />} label="Match Job" />
           <SidebarButton active={activeTab === 'all'} onClick={() => { setActiveTab('all'); setMobileMenuOpen(false); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
+          
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center space-x-3 px-2 py-2">
+            <div className="w-8 h-8 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-xs shrink-0">
+              {firebaseUser?.displayName ? firebaseUser.displayName.charAt(0).toUpperCase() : (firebaseUser?.email?.charAt(0).toUpperCase() || 'U')}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
+                {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                {firebaseUser?.email || ''}
+              </div>
+            </div>
+          </div>
+
           <button
-            onClick={handleLogout}
+            onClick={() => signOut(auth)}
             className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-medium text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
           >
             <LogOut className="w-5 h-5" />
-            <span>Secure Logout</span>
+            <span>Sign Out</span>
           </button>
         </div>
       )}
@@ -427,12 +628,26 @@ export default function App() {
             </p>
           </div>
 
+          <div className="flex items-center space-x-3 px-3 py-2.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-800">
+            <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-xs shrink-0">
+              {firebaseUser?.displayName ? firebaseUser.displayName.charAt(0).toUpperCase() : (firebaseUser?.email?.charAt(0).toUpperCase() || 'U')}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
+                {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {firebaseUser?.email || ''}
+              </div>
+            </div>
+          </div>
+
           <button
-            onClick={handleLogout}
+            onClick={() => signOut(auth)}
             className="w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl font-semibold text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
           >
             <LogOut className="w-4 h-4" />
-            <span>Secure Logout</span>
+            <span>Sign Out</span>
           </button>
         </div>
       </aside>
@@ -473,11 +688,18 @@ export default function App() {
           )}
           {activeTab === 'bulk' && (
             <BulkUploadView 
-              onCandidatesAdded={(newCands) => {
-                const formatted = newCands.map(c => ({ ...c, status: 'New', notes: '' }));
-                setCandidates(prev => [...formatted, ...prev]);
-                showToast(`Successfully bulk imported ${newCands.length} candidates!`);
-                setActiveTab('all');
+              onCandidatesAdded={async (newCands) => {
+                try {
+                  for (const c of newCands) {
+                    const toSave = { ...c, status: 'New', notes: '', userId: firebaseUser?.uid || '' };
+                    await setDoc(doc(db, 'candidates', toSave.id), toSave);
+                  }
+                  showToast(`Successfully bulk imported ${newCands.length} candidates!`);
+                  setActiveTab('all');
+                } catch (e: any) {
+                  console.error(e);
+                  showToast('Error saving bulk imported candidates.');
+                }
               }} 
             />
           )}
@@ -491,10 +713,7 @@ export default function App() {
             <AllCandidatesView 
               candidates={candidates} 
               initialFilters={initialFilters}
-              onDelete={(id) => {
-                setCandidates(prev => prev.filter(c => c.id !== id));
-                showToast('Candidate deleted from vault.');
-              }}
+              onDelete={handleDeleteCandidate}
               onView={(c) => setSelectedCandidate(c)}
               onNavigateAdd={() => setActiveTab('add')}
             />
@@ -986,7 +1205,6 @@ const SAMPLE_RESUMES = [
 async function parseResumeFile(file: File) {
   const ext = file.name.split('.').pop()?.toLowerCase();
 
-  // 1. PDF files: read as base64 using FileReader.readAsDataURL, strip prefix, send as inlineData
   if (file.type === 'application/pdf' || ext === 'pdf') {
     return new Promise<{ fileBase64: string; mimeType: string }>((resolve, reject) => {
       const reader = new FileReader();
@@ -1000,7 +1218,6 @@ async function parseResumeFile(file: File) {
     });
   }
 
-  // 2. DOCX files: extract text using mammoth library in browser
   if (file.type.includes('wordprocessingml') || ext === 'docx' || ext === 'doc') {
     try {
       const arrayBuffer = await file.arrayBuffer();
@@ -1013,7 +1230,6 @@ async function parseResumeFile(file: File) {
     }
   }
 
-  // 3. Image files (JPG/PNG, scanned resumes): send as inlineData with correct image mimeType
   if (file.type.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp'].includes(ext || '')) {
     return new Promise<{ fileBase64: string; mimeType: string }>((resolve, reject) => {
       const reader = new FileReader();
@@ -1027,7 +1243,6 @@ async function parseResumeFile(file: File) {
     });
   }
 
-  // 4. Text files / fallback
   const text = await file.text();
   return { resumeText: text || `Resume for ${file.name}` };
 }
@@ -1084,7 +1299,6 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
 
       const data = await res.json();
 
-      // Rule 6 check
       if (!data.full_name || data.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(data.full_name)) {
         throw new Error('Failed to extract valid candidate name from resume (unreadable file format or garbage output).');
       }
@@ -1442,7 +1656,6 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 
         const data = await res.json();
 
-        // Rule 6 check
         if (!data.full_name || data.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(data.full_name)) {
           throw new Error('Failed to extract valid candidate name (unreadable file format or garbage)');
         }
@@ -1504,70 +1717,55 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
             className="hidden"
             id="bulk-file-input"
           />
-          <label htmlFor="bulk-file-input" className="cursor-pointer">
+          <label htmlFor="bulk-file-input" className="cursor-pointer space-y-2 block">
             <span className="text-sm font-semibold text-blue-600 hover:underline">Choose multiple files</span>
             <span className="text-sm text-slate-600 dark:text-slate-400"> or drag and drop here</span>
           </label>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Supports PDF, DOCX, TXT</p>
-
-          {items.length > 0 && !processing && (
-            <div className="mt-6">
-              <button
-                onClick={startBatchProcessing}
-                className="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md hover:bg-blue-700 transition-all inline-flex items-center space-x-2"
-              >
-                <Sparkles className="w-5 h-5" />
-                <span>Process {items.length} Resumes with Gemini AI</span>
-              </button>
-            </div>
-          )}
         </div>
 
-        {processing && (
-          <div className="space-y-2 pt-2">
-            <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
-              <span>Processing file {currentIndex + 1} of {items.length}...</span>
-              <span>{progressPercent}%</span>
+        {items.length > 0 && (
+          <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-bold text-slate-900 dark:text-white">Batch Queue ({items.length} files)</span>
+              <div className="flex items-center space-x-3 text-xs font-semibold">
+                <span className="text-emerald-600">Success: {successCount}</span>
+                <span className="text-red-600">Failed: {failedCount}</span>
+              </div>
             </div>
-            <div className="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div className="h-full bg-blue-600 rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
+
+            <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-3 overflow-hidden">
+              <div className="bg-blue-600 h-full transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                onClick={startBatchProcessing}
+                disabled={processing || items.every(i => i.status === 'success')}
+                className="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl text-sm shadow-md hover:bg-blue-700 transition-all flex items-center space-x-2 disabled:opacity-50"
+              >
+                {processing ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Processing Batch ({currentIndex + 1}/{items.length})...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4" />
+                    <span>Start Batch Processing</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Empty State for Bulk Upload Queue */}
-      {items.length === 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-10 border border-slate-200 dark:border-slate-800 text-center space-y-2">
-          <FileSpreadsheet className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
-          <h4 className="font-bold text-slate-800 dark:text-slate-200">No Resumes in Batch Queue</h4>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Drop files above to initiate AI batch parsing.</p>
-        </div>
-      )}
-
       {items.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden space-y-4">
-          <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-850">
-            <div>
-              <h4 className="font-bold text-slate-950 dark:text-white">Batch Processing Queue ({items.length})</h4>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                {successCount} Successful • {failedCount} Failed • {items.length - successCount - failedCount} Pending
-              </p>
-            </div>
-            {!processing && successCount < items.length && (
-              <button
-                onClick={startBatchProcessing}
-                className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl shadow-sm hover:bg-blue-700 transition-all"
-              >
-                Start / Resume Processing
-              </button>
-            )}
-          </div>
-
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50/50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
                   <th className="py-3.5 px-6">File Name</th>
                   <th className="py-3.5 px-6">Extracted Candidate</th>
                   <th className="py-3.5 px-6">Department</th>
@@ -1576,15 +1774,15 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 {items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800 transition-all">
-                    <td className="py-3.5 px-6 font-medium text-slate-900 dark:text-slate-100 flex items-center space-x-2">
-                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                      <span>{item.file.name}</span>
+                  <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-850 transition-all">
+                    <td className="py-3.5 px-6 font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
+                      <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span className="truncate max-w-xs">{item.file.name}</span>
                     </td>
-                    <td className="py-3.5 px-6 text-slate-700 dark:text-slate-300 font-semibold">
-                      {item.candidate?.full_name || (item.status === 'success' ? 'Parsed Successfully' : '—')}
+                    <td className="py-3.5 px-6 font-medium text-slate-800 dark:text-slate-200">
+                      {item.candidate?.full_name || '—'}
                     </td>
-                    <td className="py-3.5 px-6 text-slate-600 dark:text-slate-400">
+                    <td className="py-3.5 px-6">
                       {item.candidate?.department ? (
                         <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
                           {item.candidate.department}
@@ -2214,7 +2412,7 @@ function CandidateProfileModal({
                 <span className="text-xs text-slate-500 dark:text-slate-400">Parsed: {new Date(candidate.parsed_at).toLocaleDateString()}</span>
               </div>
               <div className="bg-slate-900 text-slate-100 p-5 rounded-xl font-mono text-xs overflow-x-auto leading-relaxed whitespace-pre-wrap">
-                {candidate.summary ? `Resume Summary & Extracted Profile Data:\n\n${candidate.summary}\n\nExperience: ${candidate.total_experience_years} years\nCurrent Employer: ${candidate.current_employer}\nSkills: ${candidate.skills.join(', ')}\nTools: ${candidate.tools?.join(', ')}\nEducation: ${candidate.highest_education} (${candidate.university})` : 'Original resume text document.'}
+                {candidate.summary ? `Resume Summary & Extracted Profile Data:\n\n${candidate.summary}\n\nExperience: ${candidate.total_experience_years} years\nCurrent Employer: ${candidate.current_employer}\nSkills: ${candidate.skills?.join(', ')}\nTools: ${candidate.tools?.join(', ')}\nEducation: ${candidate.highest_education} (${candidate.university})` : 'Original resume text document.'}
               </div>
             </div>
           )}

@@ -1,0 +1,47 @@
+{
+  "entities": {
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Candidate profile data extracted from resume",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "full_name": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "linkedin": { "type": "string", "maxLength": 200 },
+        "city": { "type": "string", "maxLength": 50 },
+        "state": { "type": "string", "maxLength": 50 },
+        "country": { "type": "string", "maxLength": 50 },
+        "department": { "type": "string", "maxLength": 50 },
+        "job_title": { "type": "string", "maxLength": 100 },
+        "seniority": { "type": "string", "maxLength": 30 },
+        "total_experience_years": { "type": "number" },
+        "current_employer": { "type": "string", "maxLength": 100 },
+        "skills": { "type": "array" },
+        "tools": { "type": "array" },
+        "certifications": { "type": "array" },
+        "highest_education": { "type": "string", "maxLength": 100 },
+        "university": { "type": "string", "maxLength": 100 },
+        "languages": { "type": "array" },
+        "notice_period": { "type": "string", "maxLength": 30 },
+        "expected_salary": { "type": "string", "maxLength": 30 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "confidence": { "type": "number" },
+        "missing_fields": { "type": "array" },
+        "parsed_at": { "type": "string" },
+        "original_filename": { "type": "string", "maxLength": 250 },
+        "status": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "userId": { "type": "string" }
+      },
+      "required": ["id", "full_name"]
+    }
+  },
+  "firestore": {
+    "/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/Candidate" },
+      "description": "Candidates collection accessible by authenticated users"
+    }
+  }
+}
