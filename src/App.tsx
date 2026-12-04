@@ -87,29 +87,43 @@ export interface Candidate {
 
 const INITIAL_CANDIDATES: Candidate[] = [];
 
+function InTakeXLogo({ className = "w-8 h-8" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect width="32" height="32" rx="8" className="fill-blue-600" />
+      <path d="M9 9L23 23M23 9L9 23" stroke="#FBBF24" strokeWidth="3" strokeLinecap="round" />
+      <circle cx="16" cy="13" r="3" className="fill-white" />
+      <path d="M11 22C11 19.7909 13.2386 18 16 18C18.7614 18 21 19.7909 21 22" stroke="white" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export default function App() {
   // Authentication state
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('talentvault_auth') === 'true';
+    return localStorage.getItem('intakex_auth') === 'true' || localStorage.getItem('talentvault_auth') === 'true';
   });
-  const [loginEmail, setLoginEmail] = useState('staff@talentvault.in');
+  const [loginEmail, setLoginEmail] = useState('staff@intakex.in');
   const [loginPassword, setLoginPassword] = useState('recruit2026');
   const [loginError, setLoginError] = useState<string | null>(null);
 
   // Dark mode state
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    return localStorage.getItem('talentvault_dark') === 'true';
+    return localStorage.getItem('intakex_dark') === 'true' || localStorage.getItem('talentvault_dark') === 'true';
   });
 
   useEffect(() => {
-    localStorage.setItem('talentvault_dark', String(darkMode));
+    localStorage.setItem('intakex_dark', String(darkMode));
   }, [darkMode]);
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [candidates, setCandidates] = useState<Candidate[]>(() => {
-    const saved = localStorage.getItem('talentvault_candidates');
+    let saved = localStorage.getItem('intakex_candidates');
+    if (!saved) {
+      saved = localStorage.getItem('talentvault_candidates');
+    }
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -137,7 +151,7 @@ export default function App() {
   }>({});
 
   useEffect(() => {
-    localStorage.setItem('talentvault_candidates', JSON.stringify(candidates));
+    localStorage.setItem('intakex_candidates', JSON.stringify(candidates));
   }, [candidates]);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -159,13 +173,13 @@ export default function App() {
     }
     // Accept valid staff credentials
     setIsAuthenticated(true);
-    localStorage.setItem('talentvault_auth', 'true');
+    localStorage.setItem('intakex_auth', 'true');
     showToast('Successfully logged in as authorized staff.');
   };
 
   const handleLogout = () => {
     setIsAuthenticated(false);
-    localStorage.removeItem('talentvault_auth');
+    localStorage.removeItem('intakex_auth');
     showToast('Logged out securely.');
   };
 
@@ -239,9 +253,9 @@ export default function App() {
         <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-8 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
           <div className="text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-bold flex items-center justify-center mx-auto shadow-lg shadow-blue-500/20">
-              <ShieldCheck className="w-8 h-8" />
+              <InTakeXLogo className="w-9 h-9" />
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">TalentVault Staff Portal</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">InTakeX Staff Portal</h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Secure Resume Parsing & Candidate Categorization Assistant
             </p>
@@ -261,7 +275,7 @@ export default function App() {
                 type="email"
                 value={loginEmail}
                 onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="staff@talentvault.in"
+                placeholder="staff@intakex.in"
                 className="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -307,9 +321,9 @@ export default function App() {
       <div className="md:hidden bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between shrink-0 sticky top-0 z-30">
         <div className="flex items-center space-x-3">
           <div className="w-8 h-8 rounded-lg bg-blue-600 text-white font-bold flex items-center justify-center">
-            <ShieldCheck className="w-5 h-5" />
+            <InTakeXLogo className="w-6 h-6" />
           </div>
-          <h1 className="font-bold text-base text-slate-950 dark:text-white">TalentVault</h1>
+          <h1 className="font-bold text-base text-slate-950 dark:text-white">InTakeX</h1>
         </div>
         <div className="flex items-center space-x-2">
           <button
@@ -351,11 +365,11 @@ export default function App() {
           <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-                <ShieldCheck className="w-6 h-6" />
+                <InTakeXLogo className="w-7 h-7" />
               </div>
               <div>
-                <h1 className="font-bold text-lg text-slate-950 dark:text-white tracking-tight">TalentVault</h1>
-                <p className="text-xs text-blue-600 dark:text-blue-400 font-medium tracking-wide uppercase">Recruit AI</p>
+                <h1 className="font-bold text-lg text-slate-950 dark:text-white tracking-tight">InTakeX</h1>
+                <p className="text-xs text-blue-600 dark:text-blue-400 font-medium tracking-wide uppercase">Hire Faster. Hire Smarter.</p>
               </div>
             </div>
             <button
@@ -496,7 +510,7 @@ export default function App() {
               <h3 className="text-lg font-bold text-slate-950 dark:text-white">Duplicate Candidate Detected</h3>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              A candidate with the same email (<span className="font-semibold text-slate-800 dark:text-slate-100">{pendingCandidate.email}</span>) or phone already exists in TalentVault as <span className="font-bold text-slate-900 dark:text-white">{duplicateMatch.full_name}</span>.
+              A candidate with the same email (<span className="font-semibold text-slate-800 dark:text-slate-100">{pendingCandidate.email}</span>) or phone already exists in InTakeX as <span className="font-bold text-slate-900 dark:text-white">{duplicateMatch.full_name}</span>.
             </p>
             <div className="flex space-x-3 pt-2">
               <button
@@ -782,7 +796,7 @@ function DashboardView({
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-white/25 text-white backdrop-blur-md">
             <Sparkles className="w-3.5 h-3.5 mr-1.5" /> Indian Recruitment Assistant
           </span>
-          <h2 className="text-3xl font-extrabold tracking-tight">TalentVault Executive Dashboard</h2>
+          <h2 className="text-3xl font-extrabold tracking-tight">InTakeX Executive Dashboard</h2>
           <p className="text-blue-100 text-base leading-relaxed">
             Click any metric card or chart breakdown below to instantly filter and review candidates across your pipeline.
           </p>
@@ -1290,7 +1304,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
               className="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md hover:bg-blue-700 transition-all flex items-center space-x-2"
             >
               <Save className="w-4 h-4" />
-              <span>Save to TalentVault</span>
+              <span>Save to InTakeX</span>
             </button>
           </div>
 
@@ -1728,7 +1742,7 @@ function AllCandidatesView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `talentvault_candidates_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `intakex_candidates_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1846,9 +1860,9 @@ function AllCandidatesView({
       {candidates.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 border border-slate-200 dark:border-slate-800 text-center space-y-4">
           <Users className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto" />
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Your Candidate Vault is Empty</h3>
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Your InTakeX Vault is Empty</h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-            No candidates have been added to TalentVault yet.
+            No candidates have been added to InTakeX yet.
           </p>
           <button
             onClick={onNavigateAdd}

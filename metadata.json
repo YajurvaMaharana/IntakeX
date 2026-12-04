@@ -1,5 +1,5 @@
 {
-  "name": "TalentVault",
+  "name": "InTakeX",
   "description": "Resume Parsing and Candidate Categorization Assistant for recruitment and staffing in India",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
