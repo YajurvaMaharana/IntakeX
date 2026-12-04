@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import mammoth from 'mammoth';
-import { auth, googleProvider, db, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, User } from './firebase';
+import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, User } from './firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { 
   LayoutDashboard, 
@@ -87,6 +87,7 @@ export interface Candidate {
   status?: string;
   notes?: string;
   userId?: string;
+  resume_url?: string;
 }
 
 const INITIAL_CANDIDATES: Candidate[] = [];
@@ -136,7 +137,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Firestore candidates sync
+  // Firestore candidates sync under users/{userId}/candidates with local migration
   const [candidates, setCandidates] = useState<Candidate[]>([]);
 
   useEffect(() => {
@@ -144,7 +145,38 @@ export default function App() {
       setCandidates([]);
       return;
     }
-    const colRef = collection(db, 'candidates');
+
+    const userId = firebaseUser.uid;
+    const colRef = collection(db, 'users', userId, 'candidates');
+
+    // One-time migration from localStorage
+    const migrationKey = `intakex_migrated_${userId}`;
+    if (!localStorage.getItem(migrationKey)) {
+      const localDataStr = localStorage.getItem('intakex_candidates') || localStorage.getItem('talentvault_candidates') || localStorage.getItem('candidates');
+      if (localDataStr) {
+        try {
+          const localCands: Candidate[] = JSON.parse(localDataStr);
+          if (Array.isArray(localCands) && localCands.length > 0) {
+            (async () => {
+              for (const c of localCands) {
+                const toSave = { ...c, userId };
+                await setDoc(doc(db, 'users', userId, 'candidates', c.id || `cand-${Date.now()}`), toSave);
+              }
+              localStorage.setItem(migrationKey, 'true');
+              showToast(`Migrated ${localCands.length} local candidates to your secure account!`);
+            })();
+          } else {
+            localStorage.setItem(migrationKey, 'true');
+          }
+        } catch (e) {
+          console.error('Migration error:', e);
+          localStorage.setItem(migrationKey, 'true');
+        }
+      } else {
+        localStorage.setItem(migrationKey, 'true');
+      }
+    }
+
     const unsubscribe = onSnapshot(colRef, (snapshot) => {
       const loaded: Candidate[] = [];
       snapshot.forEach((docSnap) => {
@@ -155,6 +187,7 @@ export default function App() {
     }, (err) => {
       console.error('Firestore snapshot error:', err);
     });
+
     return () => unsubscribe();
   }, [firebaseUser]);
 
@@ -233,6 +266,9 @@ export default function App() {
   };
 
   const handleAttemptAddCandidate = async (newCandidate: Candidate) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
+
     const duplicate = candidates.find(c => {
       const emailMatch = newCandidate.email && c.email && c.email.toLowerCase() === newCandidate.email.toLowerCase();
       const phoneMatch = newCandidate.phone && c.phone && c.phone.replace(/[^0-9]/g, '') === newCandidate.phone.replace(/[^0-9]/g, '');
@@ -243,9 +279,9 @@ export default function App() {
       setPendingCandidate(newCandidate);
       setDuplicateMatch(duplicate);
     } else {
-      const candidateToSave = { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId: firebaseUser?.uid || '' };
+      const candidateToSave = { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId };
       try {
-        await setDoc(doc(db, 'candidates', candidateToSave.id), candidateToSave);
+        await setDoc(doc(db, 'users', userId, 'candidates', candidateToSave.id), candidateToSave);
         showToast(`Successfully saved ${candidateToSave.full_name || 'Candidate'} to vault!`);
         setActiveTab('all');
       } catch (err: any) {
@@ -256,16 +292,17 @@ export default function App() {
   };
 
   const handleMergeDuplicate = async () => {
-    if (!pendingCandidate || !duplicateMatch) return;
+    const userId = firebaseUser?.uid;
+    if (!userId || !pendingCandidate || !duplicateMatch) return;
     const merged = {
       ...duplicateMatch,
       ...pendingCandidate,
       id: duplicateMatch.id,
       notes: duplicateMatch.notes || pendingCandidate.notes,
-      userId: firebaseUser?.uid || ''
+      userId
     };
     try {
-      await setDoc(doc(db, 'candidates', merged.id), merged);
+      await setDoc(doc(db, 'users', userId, 'candidates', merged.id), merged);
       showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
       setPendingCandidate(null);
       setDuplicateMatch(null);
@@ -283,8 +320,10 @@ export default function App() {
   };
 
   const handleDeleteCandidate = async (id: string) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
     try {
-      await deleteDoc(doc(db, 'candidates', id));
+      await deleteDoc(doc(db, 'users', userId, 'candidates', id));
       showToast('Candidate deleted from vault.');
     } catch (err: any) {
       console.error(err);
@@ -293,8 +332,10 @@ export default function App() {
   };
 
   const handleUpdateCandidate = async (updated: Candidate) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
     try {
-      await setDoc(doc(db, 'candidates', updated.id), { ...updated, userId: firebaseUser?.uid || '' }, { merge: true });
+      await setDoc(doc(db, 'users', userId, 'candidates', updated.id), { ...updated, userId }, { merge: true });
       setSelectedCandidate(updated);
       showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
     } catch (err: any) {
@@ -1352,9 +1393,20 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
     setResumeText(SAMPLE_RESUMES[0].text);
   };
 
-  const handleSaveFinal = () => {
+  const handleSaveFinal = async () => {
     if (!previewData) return;
-    onCandidateAdded(previewData);
+    const user = auth.currentUser;
+    let resumeUrl = previewData.resume_url || '';
+    if (resumeFile && user && !resumeUrl) {
+      try {
+        const storageRef = ref(storage, `users/${user.uid}/resumes/${Date.now()}_${resumeFile.name}`);
+        await uploadBytes(storageRef, resumeFile);
+        resumeUrl = await getDownloadURL(storageRef);
+      } catch (e) {
+        console.error('Storage upload error:', e);
+      }
+    }
+    onCandidateAdded({ ...previewData, resume_url: resumeUrl });
   };
 
   return (

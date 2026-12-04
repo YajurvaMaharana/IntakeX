@@ -39,9 +39,9 @@
     }
   },
   "firestore": {
-    "/candidates/{candidateId}": {
+    "/users/{userId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/Candidate" },
-      "description": "Candidates collection accessible by authenticated users"
+      "description": "User-specific candidates collection"
     }
   }
 }
