@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import mammoth from 'mammoth';
 import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, User } from './firebase';
-import { collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 'firebase/firestore';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -134,23 +134,105 @@ export default function App() {
     localStorage.setItem('intakex_dark', String(darkMode));
   }, [darkMode]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match' | 'team'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Firestore candidates sync under users/{userId}/candidates with local migration
+  // User roles and team sync under /teams/default-team
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
+  const [teamMembers, setTeamMembers] = useState<any[]>([]);
+  const [invites, setInvites] = useState<any[]>([]);
 
   useEffect(() => {
     if (!firebaseUser) {
       setCandidates([]);
+      setUserRole('admin');
+      setTeamMembers([]);
+      setInvites([]);
       return;
     }
 
     const userId = firebaseUser.uid;
-    const colRef = collection(db, 'users', userId, 'candidates');
+    const userDocRef = doc(db, 'users', userId);
+    const memberDocRef = doc(db, 'teams', 'default-team', 'members', userId);
+    const membersColRef = collection(db, 'teams', 'default-team', 'members');
+    const invitesColRef = collection(db, 'teams', 'default-team', 'invites');
 
-    // One-time migration from localStorage
-    const migrationKey = `intakex_migrated_${userId}`;
+    (async () => {
+      try {
+        const userSnap = await getDoc(userDocRef);
+        let role: 'admin' | 'recruiter' = 'admin';
+
+        const userEmail = (firebaseUser.email || '').toLowerCase();
+        const invitesSnap = await getDocs(invitesColRef);
+        let matchedInviteId: string | null = null;
+        let invitedRole: 'admin' | 'recruiter' | null = null;
+
+        invitesSnap.forEach(invDoc => {
+          const invData = invDoc.data();
+          if (invData.email && invData.email.toLowerCase() === userEmail && invData.status === 'pending') {
+            invitedRole = invData.role || 'recruiter';
+            matchedInviteId = invDoc.id;
+          }
+        });
+
+        if (userSnap.exists()) {
+          role = userSnap.data().role || 'admin';
+        } else {
+          if (invitedRole) {
+            role = invitedRole;
+          } else {
+            const membersSnap = await getDocs(membersColRef);
+            if (membersSnap.size > 0) {
+              role = 'recruiter';
+            } else {
+              role = 'admin'; // First account created becomes Admin
+            }
+          }
+
+          const userData = {
+            uid: userId,
+            email: firebaseUser.email || '',
+            displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
+            role,
+            teamId: 'default-team',
+            createdAt: new Date().toISOString()
+          };
+
+          await setDoc(userDocRef, userData);
+          await setDoc(memberDocRef, userData);
+
+          if (matchedInviteId) {
+            await setDoc(doc(db, 'teams', 'default-team', 'invites', matchedInviteId), { status: 'accepted' }, { merge: true });
+          }
+        }
+
+        setUserRole(role);
+      } catch (err) {
+        console.error('Error initializing user role:', err);
+      }
+    })();
+
+    const unsubscribeMembers = onSnapshot(membersColRef, (snapshot) => {
+      const members: any[] = [];
+      snapshot.forEach(docSnap => {
+        members.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      setTeamMembers(members);
+    });
+
+    const unsubscribeInvites = onSnapshot(invitesColRef, (snapshot) => {
+      const invs: any[] = [];
+      snapshot.forEach(docSnap => {
+        invs.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      setInvites(invs);
+    });
+
+    const candidatesColRef = collection(db, 'teams', 'default-team', 'candidates');
+
+    // One-time migration from localStorage / old paths
+    const migrationKey = `intakex_team_migrated_${userId}`;
     if (!localStorage.getItem(migrationKey)) {
       const localDataStr = localStorage.getItem('intakex_candidates') || localStorage.getItem('talentvault_candidates') || localStorage.getItem('candidates');
       if (localDataStr) {
@@ -159,11 +241,11 @@ export default function App() {
           if (Array.isArray(localCands) && localCands.length > 0) {
             (async () => {
               for (const c of localCands) {
-                const toSave = { ...c, userId };
-                await setDoc(doc(db, 'users', userId, 'candidates', c.id || `cand-${Date.now()}`), toSave);
+                const toSave = { ...c, userId: c.userId || userId };
+                await setDoc(doc(db, 'teams', 'default-team', 'candidates', c.id || `cand-${Date.now()}`), toSave);
               }
               localStorage.setItem(migrationKey, 'true');
-              showToast(`Migrated ${localCands.length} local candidates to your secure account!`);
+              showToast(`Migrated ${localCands.length} candidates to Team database!`);
             })();
           } else {
             localStorage.setItem(migrationKey, 'true');
@@ -177,7 +259,7 @@ export default function App() {
       }
     }
 
-    const unsubscribe = onSnapshot(colRef, (snapshot) => {
+    const unsubscribeCandidates = onSnapshot(candidatesColRef, (snapshot) => {
       const loaded: Candidate[] = [];
       snapshot.forEach((docSnap) => {
         loaded.push({ id: docSnap.id, ...docSnap.data() } as Candidate);
@@ -185,10 +267,13 @@ export default function App() {
       loaded.sort((a, b) => new Date(b.parsed_at).getTime() - new Date(a.parsed_at).getTime());
       setCandidates(loaded);
     }, (err) => {
-      console.error('Firestore snapshot error:', err);
+      console.error('Firestore candidates error:', err);
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeMembers();
+      unsubscribeCandidates();
+    };
   }, [firebaseUser]);
 
   const [initialFilters, setInitialFilters] = useState<{
@@ -281,7 +366,7 @@ export default function App() {
     } else {
       const candidateToSave = { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId };
       try {
-        await setDoc(doc(db, 'users', userId, 'candidates', candidateToSave.id), candidateToSave);
+        await setDoc(doc(db, 'teams', 'default-team', 'candidates', candidateToSave.id), candidateToSave);
         showToast(`Successfully saved ${candidateToSave.full_name || 'Candidate'} to vault!`);
         setActiveTab('all');
       } catch (err: any) {
@@ -302,7 +387,7 @@ export default function App() {
       userId
     };
     try {
-      await setDoc(doc(db, 'users', userId, 'candidates', merged.id), merged);
+      await setDoc(doc(db, 'teams', 'default-team', 'candidates', merged.id), merged);
       showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
       setPendingCandidate(null);
       setDuplicateMatch(null);
@@ -320,10 +405,14 @@ export default function App() {
   };
 
   const handleDeleteCandidate = async (id: string) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can delete candidates.');
+      return;
+    }
     const userId = firebaseUser?.uid;
     if (!userId) return;
     try {
-      await deleteDoc(doc(db, 'users', userId, 'candidates', id));
+      await deleteDoc(doc(db, 'teams', 'default-team', 'candidates', id));
       showToast('Candidate deleted from vault.');
     } catch (err: any) {
       console.error(err);
@@ -335,12 +424,77 @@ export default function App() {
     const userId = firebaseUser?.uid;
     if (!userId) return;
     try {
-      await setDoc(doc(db, 'users', userId, 'candidates', updated.id), { ...updated, userId }, { merge: true });
+      await setDoc(doc(db, 'teams', 'default-team', 'candidates', updated.id), { ...updated, userId }, { merge: true });
       setSelectedCandidate(updated);
       showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
     } catch (err: any) {
       console.error(err);
       showToast('Error updating candidate.');
+    }
+  };
+
+  const handleAddStaffMember = async (email: string, role: 'admin' | 'recruiter') => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can invite staff.');
+      return;
+    }
+    try {
+      const inviteId = `invite-${Date.now()}`;
+      const inviteData = {
+        id: inviteId,
+        email: email.trim().toLowerCase(),
+        role,
+        invitedBy: firebaseUser?.email || 'Admin',
+        createdAt: new Date().toISOString(),
+        status: 'pending'
+      };
+      await setDoc(doc(db, 'teams', 'default-team', 'invites', inviteId), inviteData);
+      showToast(`Successfully invited ${email} as ${role}!`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error sending staff invite.');
+    }
+  };
+
+  const handleRemoveInvite = async (inviteId: string) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can remove invites.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'invites', inviteId));
+      showToast('Invite removed successfully.');
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error removing invite.');
+    }
+  };
+
+  const handleRemoveStaffMember = async (uid: string) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can remove staff.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'members', uid));
+      showToast('Staff member removed from team.');
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error removing staff member.');
+    }
+  };
+
+  const handleUpdateStaffRole = async (uid: string, newRole: 'admin' | 'recruiter') => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can change staff roles.');
+      return;
+    }
+    try {
+      await setDoc(doc(db, 'teams', 'default-team', 'members', uid), { role: newRole }, { merge: true });
+      showToast(`Updated staff role to ${newRole === 'admin' ? 'Admin' : 'Recruiter'}.`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error updating staff role.');
     }
   };
 
@@ -576,14 +730,20 @@ export default function App() {
           <SidebarButton active={activeTab === 'bulk'} onClick={() => { setActiveTab('bulk'); setMobileMenuOpen(false); }} icon={<UploadCloud className="w-5 h-5" />} label="Bulk Upload" />
           <SidebarButton active={activeTab === 'match'} onClick={() => { setActiveTab('match'); setMobileMenuOpen(false); }} icon={<Target className="w-5 h-5" />} label="Match Job" />
           <SidebarButton active={activeTab === 'all'} onClick={() => { setActiveTab('all'); setMobileMenuOpen(false); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
+          <SidebarButton active={activeTab === 'team'} onClick={() => { setActiveTab('team'); setMobileMenuOpen(false); }} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center space-x-3 px-2 py-2">
             <div className="w-8 h-8 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-xs shrink-0">
               {firebaseUser?.displayName ? firebaseUser.displayName.charAt(0).toUpperCase() : (firebaseUser?.email?.charAt(0).toUpperCase() || 'U')}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
-                {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+              <div className="flex items-center space-x-2">
+                <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
+                  {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+                </div>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${userRole === 'admin' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'}`}>
+                  {userRole === 'admin' ? 'Admin' : 'Recruiter'}
+                </span>
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                 {firebaseUser?.email || ''}
@@ -655,6 +815,13 @@ export default function App() {
               label="All Candidates"
               badge={candidates.length}
             />
+            <SidebarButton
+              active={activeTab === 'team'}
+              onClick={() => setActiveTab('team')}
+              icon={<ShieldCheck className="w-5 h-5" />}
+              label="Team & Staff"
+              badge={teamMembers.length}
+            />
           </nav>
         </div>
 
@@ -674,8 +841,13 @@ export default function App() {
               {firebaseUser?.displayName ? firebaseUser.displayName.charAt(0).toUpperCase() : (firebaseUser?.email?.charAt(0).toUpperCase() || 'U')}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
-                {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+              <div className="flex items-center space-x-2">
+                <div className="text-xs font-bold text-slate-950 dark:text-white truncate">
+                  {firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Staff User'}
+                </div>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${userRole === 'admin' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'}`}>
+                  {userRole === 'admin' ? 'Admin' : 'Recruiter'}
+                </span>
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {firebaseUser?.email || ''}
@@ -703,6 +875,7 @@ export default function App() {
               {activeTab === 'bulk' && 'Bulk Resume Upload & Parsing'}
               {activeTab === 'match' && 'AI Job Description Matching'}
               {activeTab === 'all' && 'All Candidate Vault'}
+              {activeTab === 'team' && 'Team & Staff Management'}
             </h2>
           </div>
           <div className="flex items-center space-x-4">
@@ -730,10 +903,12 @@ export default function App() {
           {activeTab === 'bulk' && (
             <BulkUploadView 
               onCandidatesAdded={async (newCands) => {
+                const userId = firebaseUser?.uid;
+                if (!userId) return;
                 try {
                   for (const c of newCands) {
-                    const toSave = { ...c, status: 'New', notes: '', userId: firebaseUser?.uid || '' };
-                    await setDoc(doc(db, 'candidates', toSave.id), toSave);
+                    const toSave = { ...c, status: 'New', notes: '', userId };
+                    await setDoc(doc(db, 'teams', 'default-team', 'candidates', toSave.id), toSave);
                   }
                   showToast(`Successfully bulk imported ${newCands.length} candidates!`);
                   setActiveTab('all');
@@ -757,6 +932,20 @@ export default function App() {
               onDelete={handleDeleteCandidate}
               onView={(c) => setSelectedCandidate(c)}
               onNavigateAdd={() => setActiveTab('add')}
+              userRole={userRole}
+              showToast={showToast}
+            />
+          )}
+          {activeTab === 'team' && (
+            <TeamManagementView 
+              teamMembers={teamMembers} 
+              invites={invites}
+              userRole={userRole} 
+              currentUserEmail={firebaseUser?.email || ''} 
+              onAddMember={handleAddStaffMember} 
+              onRemoveMember={handleRemoveStaffMember} 
+              onRemoveInvite={handleRemoveInvite}
+              onUpdateRole={handleUpdateStaffRole} 
             />
           )}
         </div>
@@ -1882,13 +2071,17 @@ function AllCandidatesView({
   initialFilters,
   onDelete, 
   onView,
-  onNavigateAdd
+  onNavigateAdd,
+  userRole,
+  showToast
 }: { 
   candidates: Candidate[]; 
   initialFilters: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean };
   onDelete: (id: string) => void; 
   onView: (c: Candidate) => void; 
   onNavigateAdd: () => void;
+  userRole: 'admin' | 'recruiter';
+  showToast: (msg: string) => void;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [locationFilter, setLocationFilter] = useState(initialFilters.city || 'ALL');
@@ -1957,6 +2150,11 @@ function AllCandidatesView({
   };
 
   const handleExportCSV = () => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can export data.');
+      return;
+    }
+
     const headers = [
       "Full Name", "Email", "Phone", "City", "State", "Country", 
       "Department", "Job Title", "Seniority", "Total Experience (Years)", 
@@ -2497,6 +2695,181 @@ function InfoCard({ icon, label, value }: { icon: React.ReactNode; label: string
       <div>
         <div className="text-xs font-semibold text-slate-400">{label}</div>
         <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">{value || 'Not provided'}</div>
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------
+// TEAM MANAGEMENT VIEW
+// ----------------------------------------------------------------------
+function TeamManagementView({ 
+  teamMembers, 
+  invites,
+  userRole, 
+  currentUserEmail, 
+  onAddMember, 
+  onRemoveMember, 
+  onRemoveInvite,
+  onUpdateRole 
+}: { 
+  teamMembers: any[]; 
+  invites: any[];
+  userRole: 'admin' | 'recruiter'; 
+  currentUserEmail?: string; 
+  onAddMember: (email: string, role: 'admin' | 'recruiter') => void; 
+  onRemoveMember: (uid: string) => void; 
+  onRemoveInvite: (inviteId: string) => void;
+  onUpdateRole: (uid: string, newRole: 'admin' | 'recruiter') => void; 
+}) {
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'recruiter'>('recruiter');
+
+  const pendingInvites = invites.filter(i => i.status === 'pending');
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-8 animate-fade-in">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h3 className="text-xl font-bold text-slate-950 dark:text-white flex items-center space-x-2">
+              <Users className="w-6 h-6 text-blue-600" />
+              <span>InTakeX Staff & Team Management</span>
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              All staff members in this team share the same candidate database. Administrators can manage team members, delete records, and export data.
+            </p>
+          </div>
+          <div className="px-3.5 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-xs font-bold text-blue-700 dark:text-blue-300">
+            Role: {userRole === 'admin' ? 'Administrator' : 'Recruiter'}
+          </div>
+        </div>
+
+        {userRole === 'admin' && (
+          <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-4">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+              <UserPlus className="w-4 h-4 text-blue-600" />
+              <span>Invite Staff Member</span>
+            </h4>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <input
+                type="email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="colleague@intakex.in"
+                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as 'admin' | 'recruiter')}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="recruiter">Recruiter</option>
+                <option value="admin">Admin</option>
+              </select>
+              <button
+                onClick={() => {
+                  if (!inviteEmail.trim()) return;
+                  onAddMember(inviteEmail.trim(), inviteRole);
+                  setInviteEmail('');
+                }}
+                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl shadow-md transition-all shrink-0"
+              >
+                Add Staff
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pendingInvites.length > 0 && (
+          <div className="space-y-4">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Pending Invites ({pendingInvites.length})
+            </h4>
+            <div className="border border-amber-200 dark:border-amber-900/50 bg-amber-50/30 dark:bg-amber-950/20 rounded-xl overflow-hidden divide-y divide-amber-200 dark:divide-amber-900/40">
+              {pendingInvites.map((inv) => (
+                <div key={inv.id} className="p-4 flex items-center justify-between">
+                  <div className="flex items-center space-x-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full bg-amber-500 text-white font-bold flex items-center justify-center text-sm shrink-0">
+                      {inv.email.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-950 dark:text-white truncate">{inv.email}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Invited by {inv.invitedBy || 'Admin'}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center space-x-3 shrink-0">
+                    <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300">
+                      Pending
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      {inv.role === 'admin' ? 'Admin' : 'Recruiter'}
+                    </span>
+                    {userRole === 'admin' && (
+                      <button
+                        onClick={() => onRemoveInvite(inv.id)}
+                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all"
+                        title="Cancel Invite"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-4">
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+            Team Members ({teamMembers.length})
+          </h4>
+          <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-200 dark:divide-slate-800">
+            {teamMembers.map((member) => (
+              <div key={member.id || member.uid} className="p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-all">
+                <div className="flex items-center space-x-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-sm shrink-0">
+                    {member.displayName ? member.displayName.charAt(0).toUpperCase() : (member.email?.charAt(0).toUpperCase() || 'U')}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-950 dark:text-white truncate flex items-center space-x-2">
+                      <span>{member.displayName || member.email?.split('@')[0]}</span>
+                      {member.email === currentUserEmail && (
+                        <span className="text-[10px] px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 rounded-full font-semibold">You</span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{member.email}</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-3 shrink-0">
+                  <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${member.role === 'admin' ? 'bg-purple-100 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300' : 'bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'}`}>
+                    {member.role === 'admin' ? 'Admin' : 'Recruiter'}
+                  </span>
+
+                  {userRole === 'admin' && member.email !== currentUserEmail && (
+                    <div className="flex items-center space-x-2">
+                      <button
+                        onClick={() => onUpdateRole(member.uid || member.id, member.role === 'admin' ? 'recruiter' : 'admin')}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
+                      >
+                        Make {member.role === 'admin' ? 'Recruiter' : 'Admin'}
+                      </button>
+                      <button
+                        onClick={() => onRemoveMember(member.uid || member.id)}
+                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all"
+                        title="Remove Staff"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
