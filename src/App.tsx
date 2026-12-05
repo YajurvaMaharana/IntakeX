@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import mammoth from 'mammoth';
-import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, User } from './firebase';
+import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, OperationType, logFirestoreError, User } from './firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 'firebase/firestore';
+import PipelineView from './components/PipelineView';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -54,7 +55,10 @@ import {
   Lock,
   LogOut,
   UserCheck,
-  Play
+  Play,
+  Columns3,
+  History,
+  ArrowRight
 } from 'lucide-react';
 
 export interface Candidate {
@@ -89,6 +93,39 @@ export interface Candidate {
   userId?: string;
   resume_url?: string;
   tags?: string[];
+  stage_history?: StageHistoryItem[];
+}
+
+export type PipelineStage =
+  | 'Sourced'
+  | 'Shortlisted'
+  | 'Submitted to Client'
+  | 'Interview'
+  | 'Offered'
+  | 'Placed'
+  | 'Rejected';
+
+export interface StageHistoryItem {
+  openingId: string;
+  openingTitle: string;
+  clientName: string;
+  fromStage: PipelineStage | null;
+  toStage: PipelineStage;
+  date: string;
+  changedBy: string;
+}
+
+export interface PipelineEntry {
+  id: string;
+  openingId: string;
+  candidateId: string;
+  stage: PipelineStage;
+  addedAt: string;
+  updatedAt: string;
+  updatedBy: string;
+  matchScore?: number | null;
+  matchReason?: string | null;
+  notes?: string;
 }
 
 export interface Client {
@@ -156,15 +193,18 @@ export default function App() {
     localStorage.setItem('intakex_dark', String(darkMode));
   }, [darkMode]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match' | 'team' | 'clients' | 'openings'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match' | 'team' | 'clients' | 'openings' | 'pipeline'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [openings, setOpenings] = useState<JobOpening[]>([]);
+  const [pipelineEntries, setPipelineEntries] = useState<PipelineEntry[]>([]);
+  const [selectedPipelineOpeningId, setSelectedPipelineOpeningId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [invites, setInvites] = useState<any[]>([]);
+  const [teamReady, setTeamReady] = useState(false);
 
   useEffect(() => {
     if (isSignInWithEmailLink(auth, window.location.href)) {
@@ -189,12 +229,17 @@ export default function App() {
   useEffect(() => {
     if (!firebaseUser) {
       setCandidates([]);
+      setClients([]);
+      setOpenings([]);
+      setPipelineEntries([]);
       setUserRole('admin');
       setTeamMembers([]);
       setInvites([]);
+      setTeamReady(false);
       return;
     }
 
+    let cancelled = false;
     const userId = firebaseUser.uid;
     const userDocRef = doc(db, 'users', userId);
     const memberDocRef = doc(db, 'teams', 'default-team', 'members', userId);
@@ -203,7 +248,10 @@ export default function App() {
 
     (async () => {
       try {
-        const userSnap = await getDoc(userDocRef);
+        const [userSnap, memberSnap] = await Promise.all([
+          getDoc(userDocRef),
+          getDoc(memberDocRef)
+        ]);
         let role: 'admin' | 'recruiter' = 'admin';
 
         const userEmail = (firebaseUser.email || '').toLowerCase();
@@ -219,8 +267,19 @@ export default function App() {
           }
         });
 
-        if (userSnap.exists()) {
+        if (memberSnap.exists()) {
+          role = memberSnap.data().role || 'admin';
+        } else if (userSnap.exists()) {
           role = userSnap.data().role || 'admin';
+          const userData = {
+            uid: userId,
+            email: firebaseUser.email || '',
+            displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
+            role,
+            teamId: 'default-team',
+            createdAt: userSnap.data().createdAt || new Date().toISOString()
+          };
+          await setDoc(memberDocRef, userData, { merge: true });
         } else {
           if (invitedRole) {
             role = invitedRole;
@@ -250,9 +309,15 @@ export default function App() {
           }
         }
 
-        setUserRole(role);
+        if (!cancelled) {
+          setUserRole(role);
+          setTeamReady(true);
+        }
       } catch (err) {
-        console.error('Error initializing user role:', err);
+        logFirestoreError(err, OperationType.WRITE, `teams/default-team/members/${userId}`);
+        if (!cancelled) {
+          setTeamReady(true);
+        }
       }
     })();
 
@@ -262,6 +327,8 @@ export default function App() {
         members.push({ id: docSnap.id, ...docSnap.data() });
       });
       setTeamMembers(members);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/members');
     });
 
     const unsubscribeInvites = onSnapshot(invitesColRef, (snapshot) => {
@@ -270,9 +337,25 @@ export default function App() {
         invs.push({ id: docSnap.id, ...docSnap.data() });
       });
       setInvites(invs);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/invites');
     });
 
+    return () => {
+      cancelled = true;
+      unsubscribeMembers();
+      unsubscribeInvites();
+    };
+  }, [firebaseUser]);
+
+  useEffect(() => {
+    if (!firebaseUser || !teamReady) return;
+
+    const userId = firebaseUser.uid;
     const candidatesColRef = collection(db, 'teams', 'default-team', 'candidates');
+    const clientsColRef = collection(db, 'teams', 'default-team', 'clients');
+    const openingsColRef = collection(db, 'teams', 'default-team', 'openings');
+    const pipelineColRef = collection(db, 'teams', 'default-team', 'pipeline');
 
     const migrationKey = `intakex_team_migrated_${userId}`;
     if (!localStorage.getItem(migrationKey)) {
@@ -309,11 +392,8 @@ export default function App() {
       loaded.sort((a, b) => new Date(b.parsed_at).getTime() - new Date(a.parsed_at).getTime());
       setCandidates(loaded);
     }, (err) => {
-      console.error('Firestore candidates error:', err);
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/candidates');
     });
-
-    const clientsColRef = collection(db, 'teams', 'default-team', 'clients');
-    const openingsColRef = collection(db, 'teams', 'default-team', 'openings');
 
     const unsubscribeClients = onSnapshot(clientsColRef, (snapshot) => {
       const loaded: Client[] = [];
@@ -321,6 +401,8 @@ export default function App() {
         loaded.push({ id: docSnap.id, ...docSnap.data() } as Client);
       });
       setClients(loaded);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/clients');
     });
 
     const unsubscribeOpenings = onSnapshot(openingsColRef, (snapshot) => {
@@ -329,15 +411,27 @@ export default function App() {
         loaded.push({ id: docSnap.id, ...docSnap.data() } as JobOpening);
       });
       setOpenings(loaded);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/openings');
+    });
+
+    const unsubscribePipeline = onSnapshot(pipelineColRef, (snapshot) => {
+      const loaded: PipelineEntry[] = [];
+      snapshot.forEach(docSnap => {
+        loaded.push({ id: docSnap.id, ...docSnap.data() } as PipelineEntry);
+      });
+      setPipelineEntries(loaded);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/pipeline');
     });
 
     return () => {
-      unsubscribeMembers();
       unsubscribeCandidates();
       unsubscribeClients();
       unsubscribeOpenings();
+      unsubscribePipeline();
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, teamReady]);
 
   const [initialFilters, setInitialFilters] = useState<{
     dept?: string;
@@ -662,9 +756,145 @@ export default function App() {
       await setDoc(doc(db, 'teams', 'default-team', 'openings', id), { status }, { merge: true });
       showToast(`Updated opening status to ${status}.`);
     } catch (e: any) {
-      console.error(e);
+      logFirestoreError(e, OperationType.UPDATE, `teams/default-team/openings/${id}`);
       showToast('Error updating opening status.');
     }
+  };
+
+  const mapPipelineStageToCandidateStatus = (stage: PipelineStage): string => {
+    switch (stage) {
+      case 'Placed': return 'Hired';
+      case 'Offered': return 'Offered';
+      case 'Interview': return 'Interviewing';
+      case 'Shortlisted':
+      case 'Submitted to Client': return 'Shortlisted';
+      case 'Rejected': return 'Rejected';
+      default: return 'New';
+    }
+  };
+
+  const handleAddToPipeline = async (
+    openingId: string,
+    candidateId: string,
+    initialStage: PipelineStage = 'Sourced',
+    matchScore?: number | null,
+    matchReason?: string | null
+  ) => {
+    const opening = openings.find(o => o.id === openingId);
+    const cand = candidates.find(c => c.id === candidateId);
+    if (!opening || !cand) return;
+
+    const client = clients.find(cl => cl.id === opening.clientId);
+    const clientName = client?.company_name || 'Client';
+    const now = new Date().toISOString();
+    const changedBy = firebaseUser?.displayName || firebaseUser?.email || 'Recruiter';
+    const entryId = `${openingId}__${candidateId}`;
+    const existingEntry = pipelineEntries.find(e => e.id === entryId);
+
+    const entryPayload: PipelineEntry = {
+      id: entryId,
+      openingId,
+      candidateId,
+      stage: initialStage,
+      addedAt: existingEntry?.addedAt || now,
+      updatedAt: now,
+      updatedBy: changedBy,
+      matchScore: matchScore !== undefined ? matchScore : (existingEntry?.matchScore ?? null),
+      matchReason: matchReason !== undefined ? matchReason : (existingEntry?.matchReason ?? null),
+      notes: existingEntry?.notes || ''
+    };
+
+    const historyItem: StageHistoryItem = {
+      openingId,
+      openingTitle: opening.title,
+      clientName,
+      fromStage: existingEntry ? existingEntry.stage : null,
+      toStage: initialStage,
+      date: now,
+      changedBy
+    };
+
+    const updatedHistory = [...(cand.stage_history || []), historyItem];
+    const updatedTags = Array.from(new Set([...(cand.tags || []), opening.title]));
+    const mappedStatus = mapPipelineStageToCandidateStatus(initialStage);
+
+    try {
+      await setDoc(doc(db, 'teams', 'default-team', 'pipeline', entryId), entryPayload, { merge: true });
+      await setDoc(
+        doc(db, 'teams', 'default-team', 'candidates', candidateId),
+        {
+          status: mappedStatus,
+          tags: updatedTags,
+          stage_history: updatedHistory
+        },
+        { merge: true }
+      );
+      showToast(`Added ${cand.full_name || 'Candidate'} to "${opening.title}" (${initialStage})`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.WRITE, `teams/default-team/pipeline/${entryId}`);
+      showToast('Error adding candidate to pipeline.');
+    }
+  };
+
+  const handleMovePipelineStage = async (entry: PipelineEntry, newStage: PipelineStage) => {
+    if (entry.stage === newStage) return;
+    const opening = openings.find(o => o.id === entry.openingId);
+    const cand = candidates.find(c => c.id === entry.candidateId);
+    const client = opening ? clients.find(cl => cl.id === opening.clientId) : null;
+    const now = new Date().toISOString();
+    const changedBy = firebaseUser?.displayName || firebaseUser?.email || 'Recruiter';
+
+    const updatedEntry: PipelineEntry = {
+      ...entry,
+      stage: newStage,
+      updatedAt: now,
+      updatedBy: changedBy
+    };
+
+    const historyItem: StageHistoryItem = {
+      openingId: entry.openingId,
+      openingTitle: opening?.title || 'Job Opening',
+      clientName: client?.company_name || 'Client',
+      fromStage: entry.stage,
+      toStage: newStage,
+      date: now,
+      changedBy
+    };
+
+    try {
+      await setDoc(doc(db, 'teams', 'default-team', 'pipeline', entry.id), updatedEntry, { merge: true });
+      if (cand) {
+        const updatedHistory = [...(cand.stage_history || []), historyItem];
+        const mappedStatus = mapPipelineStageToCandidateStatus(newStage);
+        await setDoc(
+          doc(db, 'teams', 'default-team', 'candidates', cand.id),
+          {
+            status: mappedStatus,
+            stage_history: updatedHistory
+          },
+          { merge: true }
+        );
+      }
+      showToast(`Moved ${cand?.full_name || 'Candidate'} to ${newStage}`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/pipeline/${entry.id}`);
+      showToast('Error updating candidate pipeline stage.');
+    }
+  };
+
+  const handleRemoveFromPipeline = async (entryId: string) => {
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'pipeline', entryId));
+      showToast('Removed candidate from pipeline board.');
+    } catch (err) {
+      logFirestoreError(err, OperationType.DELETE, `teams/default-team/pipeline/${entryId}`);
+      showToast('Error removing candidate from pipeline.');
+    }
+  };
+
+  const handleOpenOpeningBoard = (openingId: string) => {
+    setSelectedPipelineOpeningId(openingId);
+    setActiveTab('pipeline');
   };
 
   const handleNavigateWithFilter = (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => {
@@ -881,6 +1111,7 @@ export default function App() {
           <SidebarButton active={activeTab === 'all'} onClick={() => { setActiveTab('all'); setMobileMenuOpen(false); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
           <SidebarButton active={activeTab === 'clients'} onClick={() => { setActiveTab('clients'); setMobileMenuOpen(false); }} icon={<Building2 className="w-5 h-5" />} label="Clients" badge={clients.length} />
           <SidebarButton active={activeTab === 'openings'} onClick={() => { setActiveTab('openings'); setMobileMenuOpen(false); }} icon={<Briefcase className="w-5 h-5" />} label="Job Openings" badge={openings.filter(o => o.status === 'Open').length} />
+          <SidebarButton active={activeTab === 'pipeline'} onClick={() => { setActiveTab('pipeline'); setMobileMenuOpen(false); }} icon={<Columns3 className="w-5 h-5" />} label="Pipeline" badge={pipelineEntries.length} />
           <SidebarButton active={activeTab === 'team'} onClick={() => { setActiveTab('team'); setMobileMenuOpen(false); }} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           
           <button
@@ -922,6 +1153,7 @@ export default function App() {
             <SidebarButton active={activeTab === 'all'} onClick={() => { setInitialFilters({}); setActiveTab('all'); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
             <SidebarButton active={activeTab === 'clients'} onClick={() => setActiveTab('clients')} icon={<Building2 className="w-5 h-5" />} label="Clients" badge={clients.length} />
             <SidebarButton active={activeTab === 'openings'} onClick={() => setActiveTab('openings')} icon={<Briefcase className="w-5 h-5" />} label="Job Openings" badge={openings.filter(o => o.status === 'Open').length} />
+            <SidebarButton active={activeTab === 'pipeline'} onClick={() => setActiveTab('pipeline')} icon={<Columns3 className="w-5 h-5" />} label="Pipeline" badge={pipelineEntries.length} />
             <SidebarButton active={activeTab === 'team'} onClick={() => setActiveTab('team')} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           </nav>
         </div>
@@ -966,6 +1198,7 @@ export default function App() {
             {activeTab === 'all' && 'All Candidate Vault'}
             {activeTab === 'clients' && 'Client Portfolio'}
             {activeTab === 'openings' && 'Job Openings & Placement Pipeline'}
+            {activeTab === 'pipeline' && 'Recruitment Pipeline Board'}
             {activeTab === 'team' && 'Team & Staff Management'}
           </h2>
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
@@ -1005,10 +1238,25 @@ export default function App() {
             <AllCandidatesView candidates={candidates} initialFilters={initialFilters} onDelete={handleDeleteCandidate} onView={(c) => setSelectedCandidate(c)} onNavigateAdd={() => setActiveTab('add')} userRole={userRole} showToast={showToast} />
           )}
           {activeTab === 'clients' && (
-            <ClientsView clients={clients} openings={openings} candidates={candidates} onAddClient={handleAddClient} onDeleteClient={handleDeleteClient} userRole={userRole} showToast={showToast} />
+            <ClientsView clients={clients} openings={openings} candidates={candidates} pipelineEntries={pipelineEntries} onAddClient={handleAddClient} onDeleteClient={handleDeleteClient} userRole={userRole} showToast={showToast} />
           )}
           {activeTab === 'openings' && (
-            <JobOpeningsView openings={openings} clients={clients} candidates={candidates} onAddOpening={handleAddOpening} onDeleteOpening={handleDeleteOpening} onUpdateStatus={handleUpdateOpeningStatus} onViewCandidate={(c: Candidate) => setSelectedCandidate(c)} showToast={showToast} />
+            <JobOpeningsView openings={openings} clients={clients} candidates={candidates} pipelineEntries={pipelineEntries} onAddOpening={handleAddOpening} onDeleteOpening={handleDeleteOpening} onUpdateStatus={handleUpdateOpeningStatus} onAddToPipeline={handleAddToPipeline} onOpenBoard={handleOpenOpeningBoard} onViewCandidate={(c: Candidate) => setSelectedCandidate(c)} showToast={showToast} />
+          )}
+          {activeTab === 'pipeline' && (
+            <PipelineView
+              openings={openings}
+              clients={clients}
+              candidates={candidates}
+              pipelineEntries={pipelineEntries}
+              selectedOpeningId={selectedPipelineOpeningId}
+              onSelectOpening={setSelectedPipelineOpeningId}
+              onMoveStage={handleMovePipelineStage}
+              onAddToPipeline={handleAddToPipeline}
+              onRemoveFromPipeline={handleRemoveFromPipeline}
+              onViewCandidate={(c) => setSelectedCandidate(c)}
+              onNavigateOpenings={() => setActiveTab('openings')}
+            />
           )}
           {activeTab === 'team' && (
             <TeamManagementView teamMembers={teamMembers} invites={invites} userRole={userRole} currentUserEmail={firebaseUser?.email || ''} onAddMember={handleAddStaffMember} onRemoveMember={handleRemoveStaffMember} onRemoveInvite={handleRemoveInvite} onResendInvite={handleResendInvite} onCopyLink={handleCopyInviteLink} onWhatsApp={handleShareWhatsApp} onUpdateRole={handleUpdateStaffRole} />
@@ -1035,7 +1283,11 @@ export default function App() {
       )}
 
       {selectedCandidate && (
-        <CandidateProfileModal candidate={selectedCandidate} onUpdate={handleUpdateCandidate} onClose={() => setSelectedCandidate(null)} />
+        <CandidateProfileModal
+          candidate={candidates.find(c => c.id === selectedCandidate.id) || selectedCandidate}
+          onUpdate={handleUpdateCandidate}
+          onClose={() => setSelectedCandidate(null)}
+        />
       )}
     </div>
   );
@@ -2678,13 +2930,70 @@ Summary: ${candidate.summary || 'N/A'}
               </select>
             </div>
           </div>
+
+          <div className="space-y-3">
+            <h4 className="font-bold text-sm text-slate-950 dark:text-white flex items-center space-x-2">
+              <History className="w-4 h-4 text-blue-600" />
+              <span>Pipeline Stage History</span>
+              {candidate.stage_history && candidate.stage_history.length > 0 && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold">
+                  {candidate.stage_history.length}
+                </span>
+              )}
+            </h4>
+            {!candidate.stage_history || candidate.stage_history.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                No pipeline stage transitions recorded yet. Add this candidate to a job opening pipeline to track stages.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+                {[...candidate.stage_history]
+                  .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                  .map((item, idx) => (
+                    <div
+                      key={`${item.openingId}-${item.date}-${idx}`}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900 dark:text-white">
+                          {item.fromStage ? (
+                            <>
+                              <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px]">
+                                {item.fromStage}
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                            </>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Added to</span>
+                          )}
+                          <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[11px]">
+                            {item.toStage}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                          <span className="font-semibold">{item.openingTitle}</span>
+                          {item.clientName ? ` • ${item.clientName}` : ''}
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 sm:text-right shrink-0">
+                        <div className="font-semibold text-slate-700 dark:text-slate-300">
+                          {new Date(item.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} •{' '}
+                          {new Date(item.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                        <div>by {item.changedBy}</div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-function ClientsView({ clients, openings, candidates, onAddClient, onDeleteClient, userRole, showToast }: any) {
+function ClientsView({ clients, openings, candidates, pipelineEntries, onAddClient, onDeleteClient, userRole, showToast }: any) {
   const [showModal, setShowModal] = useState(false);
   const [form, setForm] = useState({
     company_name: '',
@@ -2730,10 +3039,16 @@ function ClientsView({ clients, openings, candidates, onAddClient, onDeleteClien
           clients.map((client: Client) => {
             const clientOpenings = openings.filter((o: JobOpening) => o.clientId === client.id);
             const openingsCount = clientOpenings.length;
-            const placementsCount = candidates.filter((c: Candidate) => 
-              (c.status === 'Hired' || c.status === 'Offered') &&
-              clientOpenings.some((o: JobOpening) => c.job_title?.toLowerCase().includes(o.title.toLowerCase()) || c.department === o.department)
+            const clientOpeningIds = new Set(clientOpenings.map((o: JobOpening) => o.id));
+            const pipelinePlaced = (pipelineEntries || []).filter(
+              (p: PipelineEntry) => clientOpeningIds.has(p.openingId) && p.stage === 'Placed'
             ).length;
+            const placementsCount = pipelinePlaced > 0
+              ? pipelinePlaced
+              : candidates.filter((c: Candidate) =>
+                  (c.status === 'Hired' || c.status === 'Offered') &&
+                  clientOpenings.some((o: JobOpening) => c.job_title?.toLowerCase().includes(o.title.toLowerCase()) || c.department === o.department)
+                ).length;
 
             return (
               <div key={client.id} className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4 flex flex-col justify-between">
@@ -2875,7 +3190,7 @@ function ClientsView({ clients, openings, candidates, onAddClient, onDeleteClien
   );
 }
 
-function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDeleteOpening, onUpdateStatus, onViewCandidate, showToast }: any) {
+function JobOpeningsView({ openings, clients, candidates, pipelineEntries, onAddOpening, onDeleteOpening, onUpdateStatus, onAddToPipeline, onOpenBoard, onViewCandidate, showToast }: any) {
   const [showModal, setShowModal] = useState(false);
   const [matchModalOpening, setMatchModalOpening] = useState<JobOpening | null>(null);
   const [matchResults, setMatchResults] = useState<any[] | null>(null);
@@ -2934,19 +3249,8 @@ function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDelete
     }
   };
 
-  const handleAddToPipeline = async (cand: Candidate, openingTitle: string) => {
-    try {
-      const updated = {
-        ...cand,
-        status: 'Shortlisted',
-        tags: Array.from(new Set([...(cand.tags || []), openingTitle]))
-      };
-      await setDoc(doc(db, 'teams', 'default-team', 'candidates', cand.id), updated, { merge: true });
-      showToast(`Added ${cand.full_name} to pipeline for "${openingTitle}"!`);
-    } catch (e: any) {
-      console.error(e);
-      showToast('Error adding candidate to pipeline.');
-    }
+  const handleAddMatchToPipeline = async (cand: Candidate, opening: JobOpening, matchScore?: number, matchReason?: string) => {
+    await onAddToPipeline(opening.id, cand.id, 'Shortlisted', matchScore, matchReason);
   };
 
   return (
@@ -3004,7 +3308,7 @@ function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDelete
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <select
                     value={opening.status}
                     onChange={(e) => onUpdateStatus(opening.id, e.target.value)}
@@ -3014,6 +3318,14 @@ function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDelete
                     <option value="On hold">On hold</option>
                     <option value="Closed">Closed</option>
                   </select>
+
+                  <button
+                    onClick={() => onOpenBoard(opening.id)}
+                    className="px-3 py-2 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold rounded-xl text-xs hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center space-x-1.5"
+                  >
+                    <Columns3 className="w-3.5 h-3.5" />
+                    <span>Pipeline ({(pipelineEntries || []).filter((p: PipelineEntry) => p.openingId === opening.id).length})</span>
+                  </button>
 
                   <button
                     onClick={() => handleFindMatches(opening)}
@@ -3187,6 +3499,9 @@ function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDelete
                   .map((m: any) => {
                     const cand = candidates.find((c: Candidate) => c.id === m.candidate_id);
                     if (!cand) return null;
+                    const existingPipelineEntry = (pipelineEntries || []).find(
+                      (p: PipelineEntry) => p.openingId === matchModalOpening.id && p.candidateId === cand.id
+                    );
                     return (
                       <div key={cand.id} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
                         <div className="min-w-0 flex-1 space-y-1">
@@ -3205,12 +3520,24 @@ function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDelete
                           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{m.reason}</p>
                           <p className="text-[11px] text-slate-400">{cand.job_title || 'General'} • {cand.total_experience_years !== null ? `${cand.total_experience_years} yrs exp` : ''}</p>
                         </div>
-                        <button
-                          onClick={() => handleAddToPipeline(cand, matchModalOpening.title)}
-                          className="px-3.5 py-2 bg-emerald-600 text-white font-bold rounded-xl text-xs shadow-sm hover:bg-emerald-700 shrink-0"
-                        >
-                          Add to Pipeline
-                        </button>
+                        {existingPipelineEntry ? (
+                          <button
+                            onClick={() => {
+                              setMatchModalOpening(null);
+                              onOpenBoard(matchModalOpening.id);
+                            }}
+                            className="px-3.5 py-2 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-bold rounded-xl text-xs border border-blue-200 dark:border-blue-800 shrink-0"
+                          >
+                            In Pipeline ({existingPipelineEntry.stage})
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleAddMatchToPipeline(cand, matchModalOpening, m.score, m.reason)}
+                            className="px-3.5 py-2 bg-emerald-600 text-white font-bold rounded-xl text-xs shadow-sm hover:bg-emerald-700 shrink-0"
+                          >
+                            Add to Pipeline
+                          </button>
+                        )}
                       </div>
                     );
                   })}

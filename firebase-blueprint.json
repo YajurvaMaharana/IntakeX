@@ -1,47 +1,157 @@
 {
   "entities": {
-    "Candidate": {
-      "title": "Candidate",
-      "description": "Candidate profile data extracted from resume",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated staff user profile and role metadata",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "full_name": { "type": "string", "maxLength": 100 },
-        "email": { "type": "string", "format": "email", "maxLength": 100 },
-        "phone": { "type": "string", "maxLength": 30 },
-        "linkedin": { "type": "string", "maxLength": 200 },
-        "city": { "type": "string", "maxLength": 50 },
-        "state": { "type": "string", "maxLength": 50 },
-        "country": { "type": "string", "maxLength": 50 },
-        "department": { "type": "string", "maxLength": 50 },
-        "job_title": { "type": "string", "maxLength": 100 },
-        "seniority": { "type": "string", "maxLength": 30 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin", "recruiter"] },
+        "teamId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "TeamInvite": {
+      "title": "TeamInvite",
+      "description": "Pending or accepted invitation for a staff member to join the team",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "recruiter"] },
+        "invitedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["pending", "accepted"] }
+      },
+      "required": ["id", "email", "role", "status"]
+    },
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Candidate profile data extracted from resume with pipeline stage history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "full_name": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "linkedin": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 100 },
+        "country": { "type": "string", "maxLength": 100 },
+        "department": { "type": "string", "maxLength": 100 },
+        "job_title": { "type": "string", "maxLength": 200 },
+        "seniority": { "type": "string", "maxLength": 50 },
         "total_experience_years": { "type": "number" },
-        "current_employer": { "type": "string", "maxLength": 100 },
+        "current_employer": { "type": "string", "maxLength": 200 },
         "skills": { "type": "array" },
         "tools": { "type": "array" },
         "certifications": { "type": "array" },
-        "highest_education": { "type": "string", "maxLength": 100 },
-        "university": { "type": "string", "maxLength": 100 },
+        "highest_education": { "type": "string", "maxLength": 200 },
+        "university": { "type": "string", "maxLength": 200 },
         "languages": { "type": "array" },
-        "notice_period": { "type": "string", "maxLength": 30 },
-        "expected_salary": { "type": "string", "maxLength": 30 },
-        "summary": { "type": "string", "maxLength": 2000 },
+        "notice_period": { "type": "string", "maxLength": 50 },
+        "expected_salary": { "type": "string", "maxLength": 50 },
+        "summary": { "type": "string", "maxLength": 5000 },
         "confidence": { "type": "number" },
         "missing_fields": { "type": "array" },
-        "parsed_at": { "type": "string" },
-        "original_filename": { "type": "string", "maxLength": 250 },
-        "status": { "type": "string", "maxLength": 30 },
-        "notes": { "type": "string", "maxLength": 2000 },
-        "userId": { "type": "string" }
+        "parsed_at": { "type": "string", "maxLength": 100 },
+        "original_filename": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "maxLength": 50 },
+        "notes": { "type": "string", "maxLength": 5000 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "resume_url": { "type": "string", "maxLength": 1000 },
+        "tags": { "type": "array" },
+        "stage_history": { "type": "array" }
       },
-      "required": ["id", "full_name"]
+      "required": ["id"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Client company that the recruitment team hires for",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "company_name": { "type": "string", "maxLength": 200 },
+        "contact_person": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "city": { "type": "string", "maxLength": 100 },
+        "industry": { "type": "string", "maxLength": 100 },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "company_name"]
+    },
+    "JobOpening": {
+      "title": "JobOpening",
+      "description": "Job opening linked to a client company",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "department": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 100 },
+        "salary_range": { "type": "string", "maxLength": 100 },
+        "experience_required": { "type": "string", "maxLength": 100 },
+        "vacancies": { "type": "number" },
+        "status": { "type": "string", "enum": ["Open", "On hold", "Closed"] },
+        "userId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "clientId", "title", "status"]
+    },
+    "PipelineEntry": {
+      "title": "PipelineEntry",
+      "description": "Candidate placement tracking record for a specific job opening Kanban stage",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "openingId": { "type": "string", "maxLength": 128 },
+        "candidateId": { "type": "string", "maxLength": 128 },
+        "stage": {
+          "type": "string",
+          "enum": ["Sourced", "Shortlisted", "Submitted to Client", "Interview", "Offered", "Placed", "Rejected"]
+        },
+        "addedAt": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "maxLength": 100 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "matchScore": { "type": "number" },
+        "matchReason": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 2000 }
+      },
+      "required": ["id", "openingId", "candidateId", "stage", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}/candidates/{candidateId}": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Staff user profile records"
+    },
+    "/teams/{teamId}/members/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Team membership and RBAC role assignments"
+    },
+    "/teams/{teamId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeamInvite" },
+      "description": "Team staff invitations"
+    },
+    "/teams/{teamId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/Candidate" },
-      "description": "User-specific candidates collection"
+      "description": "Shared team candidate vault"
+    },
+    "/teams/{teamId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Shared team client companies"
+    },
+    "/teams/{teamId}/openings/{openingId}": {
+      "schema": { "$ref": "#/entities/JobOpening" },
+      "description": "Shared team job openings linked to clients"
+    },
+    "/teams/{teamId}/pipeline/{entryId}": {
+      "schema": { "$ref": "#/entities/PipelineEntry" },
+      "description": "Kanban pipeline entries linking candidates to job openings and stages"
     }
   }
 }
