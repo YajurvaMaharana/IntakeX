@@ -5,6 +5,8 @@ import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 
 import PipelineView from './components/PipelineView';
 import CandidateProfileModal, { getLocalDateString } from './components/CandidateProfileModal';
 import WeeklyCandidatesChart from './components/WeeklyCandidatesChart';
+import ShareWithClientModal from './components/ShareWithClientModal';
+import type { CompanyBranding } from './utils/clientShareExport';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -64,7 +66,8 @@ import {
   PhoneCall,
   CalendarClock,
   Bell,
-  Bookmark
+  Bookmark,
+  Share2
 } from 'lucide-react';
 
 export interface Candidate {
@@ -218,6 +221,173 @@ export interface JobOpening {
   userId?: string;
 }
 
+const VALID_AVAILABILITIES: CandidateAvailability[] = ['Immediately', '15 days', '30 days', '60+ days'];
+const VALID_PIPELINE_STAGES: PipelineStage[] = [
+  'Sourced',
+  'Shortlisted',
+  'Submitted to Client',
+  'Interview',
+  'Offered',
+  'Placed',
+  'Rejected'
+];
+
+function sanitizeSafeId(rawId: unknown, prefix: string): string {
+  const base = typeof rawId === 'string' ? rawId.trim() : '';
+  const cleaned = base.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function toOptionalSanitizedString(value: unknown, maxLen: number): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') return value.slice(0, maxLen);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value).slice(0, maxLen);
+  if (Array.isArray(value)) {
+    const joined = value
+      .filter((item) => item !== null && item !== undefined)
+      .map((item) => (typeof item === 'string' ? item : typeof item === 'object' ? JSON.stringify(item) : String(item)))
+      .join(', ')
+      .trim();
+    return joined ? joined.slice(0, maxLen) : null;
+  }
+  return null;
+}
+
+function toSanitizedStringList(value: unknown, maxItems: number): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== null && item !== undefined)
+      .map((item) => (typeof item === 'string' ? item : typeof item === 'object' ? JSON.stringify(item) : String(item)))
+      .slice(0, maxItems);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, maxItems);
+  }
+  return [];
+}
+
+function toSanitizedObjectList<T>(value: unknown, maxItems: number): T[] {
+  if (Array.isArray(value)) {
+    return value.filter((item) => item !== null && item !== undefined).slice(0, maxItems) as T[];
+  }
+  return [];
+}
+
+function sanitizeParsedAt(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 100);
+  if (value && typeof value === 'object' && typeof (value as any).toDate === 'function') {
+    try {
+      return (value as any).toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    try {
+      return new Date(value).toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function sanitizeFollowUp(value: unknown): FollowUpReminder | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, any>;
+  if (typeof raw.date !== 'string' || !raw.date.trim()) return null;
+  const cleanDate = raw.date.trim().slice(0, 30);
+  return {
+    date: cleanDate,
+    note: toOptionalSanitizedString(raw.note, 2000) ?? '',
+    setBy: toOptionalSanitizedString(raw.setBy, 200) ?? '',
+    setAt: toOptionalSanitizedString(raw.setAt, 100) ?? new Date().toISOString()
+  };
+}
+
+function sanitizeCandidateForWrite(
+  raw: Record<string, any>,
+  fallbackId: string,
+  fallbackUserId?: string
+): Candidate {
+  const safeId = sanitizeSafeId(raw.id || fallbackId, 'cand');
+  const rawExp = raw.total_experience_years;
+  let expYears: number | null = null;
+  if (typeof rawExp === 'number' && Number.isFinite(rawExp)) {
+    expYears = rawExp;
+  } else if (typeof rawExp === 'string' && rawExp.trim()) {
+    const parsed = parseFloat(rawExp);
+    if (Number.isFinite(parsed)) expYears = parsed;
+  }
+
+  const rawConf = raw.confidence;
+  let confidence = 0;
+  if (typeof rawConf === 'number' && Number.isFinite(rawConf)) {
+    confidence = Math.max(0, Math.min(100, rawConf));
+  } else if (typeof rawConf === 'string' && rawConf.trim()) {
+    const parsed = parseFloat(rawConf);
+    if (Number.isFinite(parsed)) confidence = Math.max(0, Math.min(100, parsed));
+  }
+
+  const rawAvail = raw.availability;
+  const availability: CandidateAvailability | null =
+    typeof rawAvail === 'string' && VALID_AVAILABILITIES.includes(rawAvail as CandidateAvailability)
+      ? (rawAvail as CandidateAvailability)
+      : null;
+
+  const rawResume = typeof raw.resume_url === 'string' ? raw.resume_url : null;
+  // Keep resume_url safely within both the Firestore 1 MiB document limit and security rule cap
+  const safeResumeUrl = rawResume && rawResume.length <= 980000 ? rawResume : undefined;
+
+  const clean: Record<string, any> = {
+    id: safeId,
+    full_name: toOptionalSanitizedString(raw.full_name, 500),
+    email: toOptionalSanitizedString(raw.email, 300),
+    phone: toOptionalSanitizedString(raw.phone, 100),
+    linkedin: toOptionalSanitizedString(raw.linkedin, 1000),
+    city: toOptionalSanitizedString(raw.city, 200),
+    state: toOptionalSanitizedString(raw.state, 200),
+    country: toOptionalSanitizedString(raw.country, 200),
+    department: toOptionalSanitizedString(raw.department, 200),
+    job_title: toOptionalSanitizedString(raw.job_title, 500),
+    seniority: toOptionalSanitizedString(raw.seniority, 200),
+    total_experience_years: expYears,
+    current_employer: toOptionalSanitizedString(raw.current_employer, 500),
+    skills: toSanitizedStringList(raw.skills, 200),
+    tools: toSanitizedStringList(raw.tools, 200),
+    certifications: toSanitizedStringList(raw.certifications, 200),
+    highest_education: toOptionalSanitizedString(raw.highest_education, 500),
+    university: toOptionalSanitizedString(raw.university, 500),
+    languages: toSanitizedStringList(raw.languages, 100),
+    notice_period: toOptionalSanitizedString(raw.notice_period, 200),
+    expected_salary: toOptionalSanitizedString(raw.expected_salary, 200),
+    summary: toOptionalSanitizedString(raw.summary, 20000),
+    confidence,
+    missing_fields: toSanitizedStringList(raw.missing_fields, 200),
+    parsed_at: sanitizeParsedAt(raw.parsed_at),
+    status: toOptionalSanitizedString(raw.status, 100) || 'New',
+    notes: toOptionalSanitizedString(raw.notes, 20000) ?? '',
+    tags: toSanitizedStringList(raw.tags, 200),
+    stage_history: toSanitizedObjectList<StageHistoryItem>(raw.stage_history, 500),
+    activity_log: toSanitizedObjectList<ActivityLogItem>(raw.activity_log, 500),
+    follow_up: sanitizeFollowUp(raw.follow_up),
+    last_contacted_at: toOptionalSanitizedString(raw.last_contacted_at, 100),
+    availability
+  };
+
+  const origFilename = toOptionalSanitizedString(raw.original_filename, 500);
+  if (origFilename !== null) clean.original_filename = origFilename;
+  if (safeResumeUrl !== undefined) clean.resume_url = safeResumeUrl;
+  const resolvedUserId = toOptionalSanitizedString(raw.userId || fallbackUserId, 128);
+  if (resolvedUserId !== null) clean.userId = resolvedUserId;
+
+  return clean as Candidate;
+}
+
 const INITIAL_CANDIDATES: Candidate[] = [];
 
 function InTakeXLogo({ className = "w-8 h-8" }: { className?: string }) {
@@ -267,11 +437,63 @@ export default function App() {
   const [openings, setOpenings] = useState<JobOpening[]>([]);
   const [pipelineEntries, setPipelineEntries] = useState<PipelineEntry[]>([]);
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
+  const [companyBranding, setCompanyBranding] = useState<CompanyBranding>({
+    company_name: 'InTakeX Staffing',
+    tagline: 'Confidential Candidate Presentation',
+    logo_data_url: null
+  });
+  const [hasCustomBranding, setHasCustomBranding] = useState(false);
+  const [shareModalCandidates, setShareModalCandidates] = useState<Candidate[] | null>(null);
   const [selectedPipelineOpeningId, setSelectedPipelineOpeningId] = useState<string | null>(null);
-  const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
+  const [activeTeamId, setActiveTeamId] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('recruiter');
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [invites, setInvites] = useState<any[]>([]);
   const [teamReady, setTeamReady] = useState(false);
+
+  const clearAllTenantState = () => {
+    setActiveTeamId(null);
+    setTeamReady(false);
+    setCandidates([]);
+    setClients([]);
+    setOpenings([]);
+    setPipelineEntries([]);
+    setSavedFilters([]);
+    setCompanyBranding({
+      company_name: 'InTakeX Staffing',
+      tagline: 'Confidential Candidate Presentation',
+      logo_data_url: null
+    });
+    setHasCustomBranding(false);
+    setShareModalCandidates(null);
+    setSelectedPipelineOpeningId(null);
+    setUserRole('recruiter');
+    setTeamMembers([]);
+    setInvites([]);
+    setSelectedCandidate(null);
+    setPendingCandidate(null);
+    setDuplicateMatch(null);
+    setInitialFilters({});
+    setActiveTab('dashboard');
+    setMobileMenuOpen(false);
+  };
+
+  const handleSignOut = async () => {
+    clearAllTenantState();
+    try {
+      localStorage.removeItem('intakex_candidates');
+      localStorage.removeItem('emailForSignIn');
+      Object.keys(localStorage).forEach((key) => {
+        if (key.startsWith('intakex_team_migrated_')) {
+          localStorage.removeItem(key);
+        }
+      });
+      sessionStorage.clear();
+    } catch {
+      // Ignore storage errors
+    }
+    await signOut(auth);
+  };
 
   useEffect(() => {
     if (isSignInWithEmailLink(auth, window.location.href)) {
@@ -294,109 +516,536 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    clearAllTenantState();
     if (!firebaseUser) {
-      setCandidates([]);
-      setClients([]);
-      setOpenings([]);
-      setPipelineEntries([]);
-      setSavedFilters([]);
-      setUserRole('admin');
-      setTeamMembers([]);
-      setInvites([]);
-      setTeamReady(false);
       return;
     }
 
     let cancelled = false;
     const userId = firebaseUser.uid;
-    const userDocRef = doc(db, 'users', userId);
-    const memberDocRef = doc(db, 'teams', 'default-team', 'members', userId);
-    const membersColRef = collection(db, 'teams', 'default-team', 'members');
-    const invitesColRef = collection(db, 'teams', 'default-team', 'invites');
+    const userEmail = (firebaseUser.email || '').trim().toLowerCase();
+    const displayName = (firebaseUser.displayName || userEmail.split('@')[0] || 'Staff Member').slice(0, 150);
+    const isLegacyOwner = userEmail === 'valentinine14feb@gmail.com' && firebaseUser.emailVerified === true;
+
+    const pickFields = (source: Record<string, any>, allowed: string[]) => {
+      const out: Record<string, any> = {};
+      allowed.forEach((k) => {
+        if (source[k] !== undefined) out[k] = source[k];
+      });
+      return out;
+    };
+
+    const findPendingInvite = async (): Promise<{ teamId: string; inviteId: string; role: 'admin' | 'recruiter' } | null> => {
+      if (!userEmail) return null;
+      const params = new URLSearchParams(window.location.search);
+      const urlTeam = params.get('team');
+      const urlInvite = params.get('invite');
+
+      if (urlTeam && urlInvite && urlTeam !== 'default-team') {
+        try {
+          const invSnap = await getDoc(doc(db, 'teams', urlTeam, 'invites', urlInvite));
+          if (invSnap.exists()) {
+            const d = invSnap.data();
+            if (d.status === 'pending' && typeof d.email === 'string' && d.email.toLowerCase() === userEmail) {
+              return {
+                teamId: urlTeam,
+                inviteId: urlInvite,
+                role: d.role === 'admin' ? 'admin' : 'recruiter'
+              };
+            }
+          }
+        } catch {
+          // Ignore invalid URL invite and fall back to pending_invites lookup
+        }
+      }
+
+      try {
+        const lookupSnap = await getDoc(doc(db, 'pending_invites', userEmail));
+        if (lookupSnap.exists()) {
+          const lookup = lookupSnap.data();
+          if (
+            typeof lookup.teamId === 'string' &&
+            lookup.teamId !== 'default-team' &&
+            typeof lookup.inviteId === 'string'
+          ) {
+            const invSnap = await getDoc(doc(db, 'teams', lookup.teamId, 'invites', lookup.inviteId));
+            if (invSnap.exists()) {
+              const d = invSnap.data();
+              if (d.status === 'pending' && typeof d.email === 'string' && d.email.toLowerCase() === userEmail) {
+                return {
+                  teamId: lookup.teamId,
+                  inviteId: lookup.inviteId,
+                  role: d.role === 'admin' ? 'admin' : 'recruiter'
+                };
+              }
+            }
+          }
+        }
+      } catch {
+        // No pending invite accessible for this email
+      }
+
+      return null;
+    };
+
+    const createFreshEmptyTeam = async (): Promise<{ teamId: string; role: 'admin' }> => {
+      const now = new Date().toISOString();
+      const baseId = `team-${userId}`;
+      let newTeamId = baseId;
+      let baseExists = false;
+      try {
+        const existingSnap = await getDoc(doc(db, 'teams', baseId));
+        baseExists = existingSnap.exists();
+      } catch {
+        baseExists = true;
+      }
+
+      if (baseExists) {
+        newTeamId = `team-${userId}-${Date.now()}`;
+      }
+
+      await setDoc(doc(db, 'teams', newTeamId), {
+        id: newTeamId,
+        ownerUid: userId,
+        createdAt: now
+      });
+
+      await setDoc(doc(db, 'teams', newTeamId, 'members', userId), {
+        uid: userId,
+        email: userEmail,
+        displayName,
+        role: 'admin',
+        createdAt: now
+      });
+
+      await setDoc(doc(db, 'users', userId), {
+        teamId: newTeamId,
+        role: 'admin'
+      });
+
+      return { teamId: newTeamId, role: 'admin' };
+    };
+
+    const migrateLegacyDefaultTeam = async (targetTeamId: string): Promise<number> => {
+      let migratedCandidates = 0;
+
+      // 1. Candidates (sanitize each record individually so one malformed legacy doc never blocks the rest)
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'candidates'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const payload = sanitizeCandidateForWrite(raw, docSnap.id, userId);
+            await setDoc(doc(db, 'teams', targetTeamId, 'candidates', payload.id), payload);
+            await deleteDoc(doc(db, 'teams', 'default-team', 'candidates', docSnap.id));
+            migratedCandidates += 1;
+          } catch (docErr) {
+            console.warn(`Skipping legacy candidate ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy candidates migration read skipped:', e);
+      }
+
+      // 2. Clients
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'clients'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const safeId = sanitizeSafeId(raw.id || docSnap.id, 'client');
+            const payload = pickFields(
+              {
+                id: safeId,
+                company_name: toOptionalSanitizedString(raw.company_name, 200) || 'Client',
+                contact_person: toOptionalSanitizedString(raw.contact_person, 200) ?? '',
+                phone: toOptionalSanitizedString(raw.phone, 50) ?? '',
+                email: toOptionalSanitizedString(raw.email, 200) ?? '',
+                city: toOptionalSanitizedString(raw.city, 100) ?? '',
+                industry: toOptionalSanitizedString(raw.industry, 100) ?? '',
+                userId: toOptionalSanitizedString(raw.userId || userId, 128) || userId
+              },
+              ['id', 'company_name', 'contact_person', 'phone', 'email', 'city', 'industry', 'userId']
+            );
+            await setDoc(doc(db, 'teams', targetTeamId, 'clients', safeId), payload);
+            await deleteDoc(doc(db, 'teams', 'default-team', 'clients', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy client ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy clients migration read skipped:', e);
+      }
+
+      // 3. Openings
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'openings'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const safeId = sanitizeSafeId(raw.id || docSnap.id, 'opening');
+            const safeClientId = typeof raw.clientId === 'string' && raw.clientId.trim() ? sanitizeSafeId(raw.clientId, 'client') : null;
+            const title = toOptionalSanitizedString(raw.title, 200);
+            const validStatus = ['Open', 'On hold', 'Closed'].includes(raw.status) ? raw.status : 'Open';
+            const parsedVac = typeof raw.vacancies === 'number' && Number.isFinite(raw.vacancies)
+              ? Math.max(0, Math.min(10000, raw.vacancies))
+              : 1;
+            if (safeClientId && title) {
+              const payload = pickFields(
+                {
+                  id: safeId,
+                  clientId: safeClientId,
+                  title,
+                  department: toOptionalSanitizedString(raw.department, 100) ?? '',
+                  city: toOptionalSanitizedString(raw.city, 100) ?? '',
+                  salary_range: toOptionalSanitizedString(raw.salary_range, 100) ?? '',
+                  experience_required: toOptionalSanitizedString(raw.experience_required, 100) ?? '',
+                  vacancies: parsedVac,
+                  status: validStatus,
+                  userId: toOptionalSanitizedString(raw.userId || userId, 128) || userId
+                },
+                ['id', 'clientId', 'title', 'department', 'city', 'salary_range', 'experience_required', 'vacancies', 'status', 'userId']
+              );
+              await setDoc(doc(db, 'teams', targetTeamId, 'openings', safeId), payload);
+            }
+            await deleteDoc(doc(db, 'teams', 'default-team', 'openings', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy opening ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy openings migration read skipped:', e);
+      }
+
+      // 4. Pipeline
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'pipeline'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const safeId = sanitizeSafeId(raw.id || docSnap.id, 'pipe');
+            const safeOpeningId = typeof raw.openingId === 'string' && raw.openingId.trim() ? sanitizeSafeId(raw.openingId, 'opening') : null;
+            const safeCandId = typeof raw.candidateId === 'string' && raw.candidateId.trim() ? sanitizeSafeId(raw.candidateId, 'cand') : null;
+            const stage: PipelineStage = VALID_PIPELINE_STAGES.includes(raw.stage) ? raw.stage : 'Sourced';
+            if (safeOpeningId && safeCandId) {
+              const score = typeof raw.matchScore === 'number' && Number.isFinite(raw.matchScore)
+                ? Math.max(0, Math.min(100, raw.matchScore))
+                : null;
+              const payload = pickFields(
+                {
+                  id: safeId,
+                  openingId: safeOpeningId,
+                  candidateId: safeCandId,
+                  stage,
+                  addedAt: sanitizeParsedAt(raw.addedAt),
+                  updatedAt: sanitizeParsedAt(raw.updatedAt),
+                  updatedBy: toOptionalSanitizedString(raw.updatedBy, 200) ?? '',
+                  matchScore: score,
+                  matchReason: toOptionalSanitizedString(raw.matchReason, 1000),
+                  notes: toOptionalSanitizedString(raw.notes, 2000) ?? ''
+                },
+                ['id', 'openingId', 'candidateId', 'stage', 'addedAt', 'updatedAt', 'updatedBy', 'matchScore', 'matchReason', 'notes']
+              );
+              await setDoc(doc(db, 'teams', targetTeamId, 'pipeline', safeId), payload);
+            }
+            await deleteDoc(doc(db, 'teams', 'default-team', 'pipeline', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy pipeline entry ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy pipeline migration read skipped:', e);
+      }
+
+      // 5. Saved filters
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'saved_filters'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const safeId = sanitizeSafeId(raw.id || docSnap.id, 'filter');
+            const name = toOptionalSanitizedString(raw.name, 120);
+            if (name) {
+              const minExp = typeof raw.minExperience === 'number' && Number.isFinite(raw.minExperience)
+                ? Math.max(0, Math.min(60, raw.minExperience))
+                : null;
+              const maxExp = typeof raw.maxExperience === 'number' && Number.isFinite(raw.maxExperience)
+                ? Math.max(0, Math.min(60, raw.maxExperience))
+                : null;
+              const payload = pickFields(
+                {
+                  id: safeId,
+                  name,
+                  searchQuery: toOptionalSanitizedString(raw.searchQuery, 300) ?? '',
+                  department: toOptionalSanitizedString(raw.department, 100) ?? 'all',
+                  seniority: toOptionalSanitizedString(raw.seniority, 100) ?? 'all',
+                  status: toOptionalSanitizedString(raw.status, 100) ?? 'all',
+                  tag: toOptionalSanitizedString(raw.tag, 100) ?? 'all',
+                  availability: toOptionalSanitizedString(raw.availability, 50) ?? 'all',
+                  city: toOptionalSanitizedString(raw.city, 100) ?? '',
+                  minExperience: minExp,
+                  maxExperience: maxExp,
+                  keywords: toSanitizedStringList(raw.keywords, 30),
+                  createdBy: toOptionalSanitizedString(raw.createdBy, 200) ?? '',
+                  createdAt: sanitizeParsedAt(raw.createdAt)
+                },
+                [
+                  'id', 'name', 'searchQuery', 'department', 'seniority', 'status',
+                  'tag', 'availability', 'city', 'minExperience', 'maxExperience',
+                  'keywords', 'createdBy', 'createdAt'
+                ]
+              );
+              await setDoc(doc(db, 'teams', targetTeamId, 'saved_filters', safeId), payload);
+            }
+            await deleteDoc(doc(db, 'teams', 'default-team', 'saved_filters', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy saved filter ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy saved_filters migration read skipped:', e);
+      }
+
+      // 6. Branding settings
+      try {
+        const brandingSnap = await getDoc(doc(db, 'teams', 'default-team', 'settings', 'branding'));
+        if (brandingSnap.exists()) {
+          const raw = brandingSnap.data();
+          const logoUrl = typeof raw.logo_data_url === 'string' && raw.logo_data_url.length <= 250000 ? raw.logo_data_url : null;
+          const payload = pickFields(
+            {
+              company_name: toOptionalSanitizedString(raw.company_name, 200) || 'InTakeX Staffing',
+              tagline: toOptionalSanitizedString(raw.tagline, 200) ?? '',
+              logo_data_url: logoUrl,
+              updatedAt: sanitizeParsedAt(raw.updatedAt),
+              updatedBy: toOptionalSanitizedString(raw.updatedBy, 200) ?? ''
+            },
+            ['company_name', 'tagline', 'logo_data_url', 'updatedAt', 'updatedBy']
+          );
+          await setDoc(doc(db, 'teams', targetTeamId, 'settings', 'branding'), payload);
+          await deleteDoc(doc(db, 'teams', 'default-team', 'settings', 'branding'));
+        }
+      } catch (e) {
+        console.warn('Legacy branding migration skipped:', e);
+      }
+
+      // 7. Invites (keep pending invites pointed at new team; clean up legacy)
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'invites'));
+        for (const docSnap of snap.docs) {
+          try {
+            const raw = docSnap.data();
+            const safeId = sanitizeSafeId(raw.id || docSnap.id, 'invite');
+            if (raw.status === 'pending' && typeof raw.email === 'string' && raw.email.trim()) {
+              const cleanEmail = raw.email.trim().toLowerCase().slice(0, 200);
+              const invRole = raw.role === 'admin' ? 'admin' : 'recruiter';
+              const createdAt = sanitizeParsedAt(raw.createdAt);
+              const invitedBy = toOptionalSanitizedString(raw.invitedBy || userEmail, 200) || userEmail;
+              await setDoc(doc(db, 'teams', targetTeamId, 'invites', safeId), {
+                id: safeId,
+                teamId: targetTeamId,
+                email: cleanEmail,
+                role: invRole,
+                invitedBy,
+                createdAt,
+                status: 'pending'
+              });
+              await setDoc(doc(db, 'pending_invites', cleanEmail), {
+                email: cleanEmail,
+                teamId: targetTeamId,
+                inviteId: safeId,
+                role: invRole,
+                invitedBy,
+                createdAt
+              });
+            }
+            await deleteDoc(doc(db, 'teams', 'default-team', 'invites', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy invite ${docSnap.id} during migration:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy invites migration read skipped:', e);
+      }
+
+      // 8. Clear all legacy default-team memberships so no other account remains linked
+      try {
+        const snap = await getDocs(collection(db, 'teams', 'default-team', 'members'));
+        for (const docSnap of snap.docs) {
+          try {
+            await deleteDoc(doc(db, 'teams', 'default-team', 'members', docSnap.id));
+          } catch (docErr) {
+            console.warn(`Skipping legacy member cleanup ${docSnap.id}:`, docErr);
+          }
+        }
+      } catch (e) {
+        console.warn('Legacy members cleanup skipped:', e);
+      }
+
+      return migratedCandidates;
+    };
 
     (async () => {
       try {
-        const [userSnap, memberSnap] = await Promise.all([
-          getDoc(userDocRef),
-          getDoc(memberDocRef)
-        ]);
-        let role: 'admin' | 'recruiter' = 'admin';
+        const userDocRef = doc(db, 'users', userId);
+        const userSnap = await getDoc(userDocRef);
 
-        const userEmail = (firebaseUser.email || '').toLowerCase();
-        const invitesSnap = await getDocs(invitesColRef);
-        let matchedInviteId: string | null = null;
-        let invitedRole: 'admin' | 'recruiter' | null = null;
+        let resolvedTeamId: string | null = null;
+        let resolvedRole: 'admin' | 'recruiter' = 'admin';
 
-        invitesSnap.forEach(invDoc => {
-          const invData = invDoc.data();
-          if (invData.email && invData.email.toLowerCase() === userEmail && invData.status === 'pending') {
-            invitedRole = invData.role || 'recruiter';
-            matchedInviteId = invDoc.id;
-          }
-        });
+        // 1. Returning user with a valid non-default teamId
+        if (userSnap.exists()) {
+          const userData = userSnap.data();
+          const storedTeamId = typeof userData.teamId === 'string' ? userData.teamId : null;
+          if (storedTeamId && storedTeamId !== 'default-team') {
+            try {
+              const memberSnap = await getDoc(doc(db, 'teams', storedTeamId, 'members', userId));
+              if (memberSnap.exists()) {
+                resolvedTeamId = storedTeamId;
+                resolvedRole = memberSnap.data().role === 'admin' ? 'admin' : 'recruiter';
 
-        if (memberSnap.exists()) {
-          role = memberSnap.data().role || 'admin';
-        } else if (userSnap.exists()) {
-          role = userSnap.data().role || 'admin';
-          const userData = {
-            uid: userId,
-            email: firebaseUser.email || '',
-            displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
-            role,
-            teamId: 'default-team',
-            createdAt: userSnap.data().createdAt || new Date().toISOString()
-          };
-          await setDoc(memberDocRef, userData, { merge: true });
-        } else {
-          if (invitedRole) {
-            role = invitedRole;
-          } else {
-            const membersSnap = await getDocs(membersColRef);
-            if (membersSnap.size > 0) {
-              role = 'recruiter';
-            } else {
-              role = 'admin';
+                // Ensure users/{uid} contains ONLY { teamId, role }
+                const keys = Object.keys(userData);
+                if (keys.length !== 2 || userData.role !== resolvedRole) {
+                  await setDoc(userDocRef, { teamId: resolvedTeamId, role: resolvedRole });
+                }
+
+                // If legacy admin owner has any remaining legacy default-team docs, finish migrating them
+                if (isLegacyOwner) {
+                  const moved = await migrateLegacyDefaultTeam(resolvedTeamId);
+                  if (moved > 0 && !cancelled) {
+                    showToast(`Migrated ${moved} candidates into your private team.`);
+                  }
+                }
+              }
+            } catch {
+              // User is no longer a member of storedTeamId; fall through to invite or new team
             }
           }
+        }
 
-          const userData = {
-            uid: userId,
-            email: firebaseUser.email || '',
-            displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Staff Member',
-            role,
-            teamId: 'default-team',
-            createdAt: new Date().toISOString()
-          };
+        // 2. Legacy Admin account migrating from default-team to their own private team
+        if (!resolvedTeamId && isLegacyOwner) {
+          const ownerTeamId = `team-${userId}`;
+          const now = new Date().toISOString();
+          const teamRootSnap = await getDoc(doc(db, 'teams', ownerTeamId));
+          if (!teamRootSnap.exists()) {
+            await setDoc(doc(db, 'teams', ownerTeamId), {
+              id: ownerTeamId,
+              ownerUid: userId,
+              createdAt: now
+            });
+          }
+          const ownerMemberRef = doc(db, 'teams', ownerTeamId, 'members', userId);
+          let memberExists = false;
+          try {
+            const memberSnap = await getDoc(ownerMemberRef);
+            memberExists = memberSnap.exists();
+          } catch {
+            memberExists = false;
+          }
+          if (!memberExists) {
+            await setDoc(ownerMemberRef, {
+              uid: userId,
+              email: userEmail,
+              displayName,
+              role: 'admin',
+              createdAt: now
+            });
+          }
+          await setDoc(userDocRef, {
+            teamId: ownerTeamId,
+            role: 'admin'
+          });
 
-          await setDoc(userDocRef, userData);
-          await setDoc(memberDocRef, userData);
+          const moved = await migrateLegacyDefaultTeam(ownerTeamId);
+          resolvedTeamId = ownerTeamId;
+          resolvedRole = 'admin';
+          if (moved > 0 && !cancelled) {
+            showToast(`Migrated ${moved} existing candidates into your private team.`);
+          }
+        }
 
-          if (matchedInviteId) {
-            await setDoc(doc(db, 'teams', 'default-team', 'invites', matchedInviteId), { status: 'accepted' }, { merge: true });
+        // 3. New signup / first login (or detached legacy user): check pending invite ONLY; otherwise create brand new empty team
+        if (!resolvedTeamId) {
+          const pendingInvite = await findPendingInvite();
+          if (pendingInvite) {
+            const now = new Date().toISOString();
+            await setDoc(doc(db, 'teams', pendingInvite.teamId, 'members', userId), {
+              uid: userId,
+              email: userEmail,
+              displayName,
+              role: pendingInvite.role,
+              inviteId: pendingInvite.inviteId,
+              createdAt: now
+            });
+            await setDoc(
+              doc(db, 'teams', pendingInvite.teamId, 'invites', pendingInvite.inviteId),
+              { status: 'accepted' },
+              { merge: true }
+            );
+            await deleteDoc(doc(db, 'pending_invites', userEmail)).catch(() => {});
+            await setDoc(userDocRef, {
+              teamId: pendingInvite.teamId,
+              role: pendingInvite.role
+            });
+
+            if (window.location.search.includes('invite=') || window.location.search.includes('team=')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+
+            resolvedTeamId = pendingInvite.teamId;
+            resolvedRole = pendingInvite.role;
+          } else {
+            const fresh = await createFreshEmptyTeam();
+            resolvedTeamId = fresh.teamId;
+            resolvedRole = fresh.role;
           }
         }
 
         if (!cancelled) {
-          setUserRole(role);
+          setActiveTeamId(resolvedTeamId);
+          setUserRole(resolvedRole);
           setTeamReady(true);
         }
       } catch (err) {
-        logFirestoreError(err, OperationType.WRITE, `teams/default-team/members/${userId}`);
+        logFirestoreError(err, OperationType.WRITE, `users/${userId}`);
         if (!cancelled) {
           setTeamReady(true);
         }
       }
     })();
 
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser]);
+
+  useEffect(() => {
+    if (!firebaseUser || !teamReady || !activeTeamId) return;
+
+    const teamPath = `teams/${activeTeamId}`;
+    const membersColRef = collection(db, 'teams', activeTeamId, 'members');
+    const invitesColRef = collection(db, 'teams', activeTeamId, 'invites');
+    const candidatesColRef = collection(db, 'teams', activeTeamId, 'candidates');
+    const clientsColRef = collection(db, 'teams', activeTeamId, 'clients');
+    const openingsColRef = collection(db, 'teams', activeTeamId, 'openings');
+    const pipelineColRef = collection(db, 'teams', activeTeamId, 'pipeline');
+    const savedFiltersColRef = collection(db, 'teams', activeTeamId, 'saved_filters');
+    const brandingDocRef = doc(db, 'teams', activeTeamId, 'settings', 'branding');
+
     const unsubscribeMembers = onSnapshot(membersColRef, (snapshot) => {
       const members: any[] = [];
       snapshot.forEach(docSnap => {
-        members.push({ id: docSnap.id, ...docSnap.data() });
+        const data = docSnap.data();
+        members.push({ id: docSnap.id, ...data });
+        if (docSnap.id === firebaseUser.uid && (data.role === 'admin' || data.role === 'recruiter')) {
+          setUserRole(data.role);
+        }
       });
       setTeamMembers(members);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/members');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/members`);
     });
 
     const unsubscribeInvites = onSnapshot(invitesColRef, (snapshot) => {
@@ -406,51 +1055,8 @@ export default function App() {
       });
       setInvites(invs);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/invites');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/invites`);
     });
-
-    return () => {
-      cancelled = true;
-      unsubscribeMembers();
-      unsubscribeInvites();
-    };
-  }, [firebaseUser]);
-
-  useEffect(() => {
-    if (!firebaseUser || !teamReady) return;
-
-    const userId = firebaseUser.uid;
-    const candidatesColRef = collection(db, 'teams', 'default-team', 'candidates');
-    const clientsColRef = collection(db, 'teams', 'default-team', 'clients');
-    const openingsColRef = collection(db, 'teams', 'default-team', 'openings');
-    const pipelineColRef = collection(db, 'teams', 'default-team', 'pipeline');
-
-    const migrationKey = `intakex_team_migrated_${userId}`;
-    if (!localStorage.getItem(migrationKey)) {
-      const localDataStr = localStorage.getItem('intakex_candidates');
-      if (localDataStr) {
-        try {
-          const localCands: Candidate[] = JSON.parse(localDataStr);
-          if (Array.isArray(localCands) && localCands.length > 0) {
-            (async () => {
-              for (const c of localCands) {
-                const toSave = { ...c, userId: c.userId || userId };
-                await setDoc(doc(db, 'teams', 'default-team', 'candidates', c.id || `cand-${Date.now()}`), toSave);
-              }
-              localStorage.setItem(migrationKey, 'true');
-              showToast(`Migrated ${localCands.length} candidates to Team database!`);
-            })();
-          } else {
-            localStorage.setItem(migrationKey, 'true');
-          }
-        } catch (e) {
-          console.error('Migration error:', e);
-          localStorage.setItem(migrationKey, 'true');
-        }
-      } else {
-        localStorage.setItem(migrationKey, 'true');
-      }
-    }
 
     const unsubscribeCandidates = onSnapshot(candidatesColRef, (snapshot) => {
       const loaded: Candidate[] = [];
@@ -460,7 +1066,7 @@ export default function App() {
       loaded.sort((a, b) => new Date(b.parsed_at).getTime() - new Date(a.parsed_at).getTime());
       setCandidates(loaded);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/candidates');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/candidates`);
     });
 
     const unsubscribeClients = onSnapshot(clientsColRef, (snapshot) => {
@@ -470,7 +1076,7 @@ export default function App() {
       });
       setClients(loaded);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/clients');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/clients`);
     });
 
     const unsubscribeOpenings = onSnapshot(openingsColRef, (snapshot) => {
@@ -480,7 +1086,7 @@ export default function App() {
       });
       setOpenings(loaded);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/openings');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/openings`);
     });
 
     const unsubscribePipeline = onSnapshot(pipelineColRef, (snapshot) => {
@@ -490,10 +1096,9 @@ export default function App() {
       });
       setPipelineEntries(loaded);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/pipeline');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/pipeline`);
     });
 
-    const savedFiltersColRef = collection(db, 'teams', 'default-team', 'saved_filters');
     const unsubscribeSavedFilters = onSnapshot(savedFiltersColRef, (snapshot) => {
       const loaded: SavedFilter[] = [];
       snapshot.forEach(docSnap => {
@@ -502,17 +1107,38 @@ export default function App() {
       loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setSavedFilters(loaded);
     }, (err) => {
-      logFirestoreError(err, OperationType.LIST, 'teams/default-team/saved_filters');
+      logFirestoreError(err, OperationType.LIST, `${teamPath}/saved_filters`);
+    });
+
+    const unsubscribeBranding = onSnapshot(brandingDocRef, (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        setCompanyBranding({
+          company_name: typeof data.company_name === 'string' && data.company_name.trim() ? data.company_name : 'InTakeX Staffing',
+          tagline: typeof data.tagline === 'string' ? data.tagline : 'Confidential Candidate Presentation',
+          logo_data_url: typeof data.logo_data_url === 'string' ? data.logo_data_url : null,
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined
+        });
+        setHasCustomBranding(true);
+      } else {
+        setHasCustomBranding(false);
+      }
+    }, (err) => {
+      logFirestoreError(err, OperationType.GET, `${teamPath}/settings/branding`);
     });
 
     return () => {
+      unsubscribeMembers();
+      unsubscribeInvites();
       unsubscribeCandidates();
       unsubscribeClients();
       unsubscribeOpenings();
       unsubscribePipeline();
       unsubscribeSavedFilters();
+      unsubscribeBranding();
     };
-  }, [firebaseUser, teamReady]);
+  }, [firebaseUser, teamReady, activeTeamId]);
 
   const [initialFilters, setInitialFilters] = useState<{
     dept?: string;
@@ -590,7 +1216,7 @@ export default function App() {
 
   const handleAttemptAddCandidate = async (newCandidate: Candidate) => {
     const userId = firebaseUser?.uid;
-    if (!userId) return;
+    if (!userId || !activeTeamId) return;
 
     const duplicate = candidates.find(c => {
       const emailMatch = newCandidate.email && c.email && c.email.toLowerCase() === newCandidate.email.toLowerCase();
@@ -602,13 +1228,17 @@ export default function App() {
       setPendingCandidate(newCandidate);
       setDuplicateMatch(duplicate);
     } else {
-      const candidateToSave = { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId };
+      const candidateToSave = sanitizeCandidateForWrite(
+        { ...newCandidate, status: newCandidate.status || 'New', notes: newCandidate.notes || '', userId },
+        newCandidate.id,
+        userId
+      );
       try {
-        await setDoc(doc(db, 'teams', 'default-team', 'candidates', candidateToSave.id), candidateToSave);
+        await setDoc(doc(db, 'teams', activeTeamId, 'candidates', candidateToSave.id), candidateToSave);
         showToast(`Successfully saved ${candidateToSave.full_name || 'Candidate'} to vault!`);
         setActiveTab('all');
       } catch (err: any) {
-        console.error(err);
+        logFirestoreError(err, OperationType.CREATE, `teams/${activeTeamId}/candidates/${candidateToSave.id}`);
         showToast('Error saving candidate to database.');
       }
     }
@@ -616,22 +1246,26 @@ export default function App() {
 
   const handleMergeDuplicate = async () => {
     const userId = firebaseUser?.uid;
-    if (!userId || !pendingCandidate || !duplicateMatch) return;
-    const merged = {
-      ...duplicateMatch,
-      ...pendingCandidate,
-      id: duplicateMatch.id,
-      notes: duplicateMatch.notes || pendingCandidate.notes,
+    if (!userId || !activeTeamId || !pendingCandidate || !duplicateMatch) return;
+    const merged = sanitizeCandidateForWrite(
+      {
+        ...duplicateMatch,
+        ...pendingCandidate,
+        id: duplicateMatch.id,
+        notes: duplicateMatch.notes || pendingCandidate.notes,
+        userId
+      },
+      duplicateMatch.id,
       userId
-    };
+    );
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'candidates', merged.id), merged);
+      await setDoc(doc(db, 'teams', activeTeamId, 'candidates', merged.id), merged);
       showToast(`Merged duplicate profile for ${pendingCandidate.full_name}!`);
       setPendingCandidate(null);
       setDuplicateMatch(null);
       setActiveTab('all');
     } catch (err: any) {
-      console.error(err);
+      logFirestoreError(err, OperationType.UPDATE, `teams/${activeTeamId}/candidates/${merged.id}`);
       showToast('Error merging duplicate candidate.');
     }
   };
@@ -643,12 +1277,13 @@ export default function App() {
   };
 
   const handleDeleteCandidate = async (id: string) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can delete candidates.');
       return;
     }
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'candidates', id));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'candidates', id));
       showToast('Candidate deleted from vault.');
     } catch (err: any) {
       console.error(err);
@@ -660,7 +1295,7 @@ export default function App() {
 
   const handleUpdateCandidate = async (updated: Candidate, silentToast = false) => {
     const userId = firebaseUser?.uid;
-    if (!userId) return;
+    if (!userId || !activeTeamId) return;
     try {
       const existing = candidates.find(c => c.id === updated.id);
       const patch: Record<string, any> = { id: updated.id, userId };
@@ -670,20 +1305,20 @@ export default function App() {
           patch[key] = value;
         }
       });
-      await setDoc(doc(db, 'teams', 'default-team', 'candidates', updated.id), patch, { merge: true });
+      await setDoc(doc(db, 'teams', activeTeamId, 'candidates', updated.id), patch, { merge: true });
       setSelectedCandidate((prev) => (prev && prev.id === updated.id ? updated : prev));
       if (!silentToast) {
         showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
       }
     } catch (err: any) {
-      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${updated.id}`);
+      logFirestoreError(err, OperationType.UPDATE, `teams/${activeTeamId}/candidates/${updated.id}`);
       showToast('Error updating candidate.');
     }
   };
 
   const handleMarkAsContacted = async (cand: Candidate, callNote?: string) => {
     const userId = firebaseUser?.uid;
-    if (!userId) return;
+    if (!userId || !activeTeamId) return;
     const now = new Date().toISOString();
     const callActivity: ActivityLogItem = {
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -701,20 +1336,20 @@ export default function App() {
     };
     try {
       await setDoc(
-        doc(db, 'teams', 'default-team', 'candidates', cand.id),
+        doc(db, 'teams', activeTeamId, 'candidates', cand.id),
         { id: cand.id, last_contacted_at: now, activity_log: nextLog },
         { merge: true }
       );
       setSelectedCandidate((prev) => (prev && prev.id === cand.id ? updated : prev));
       showToast(`Call logged for ${cand.full_name || 'Candidate'}`);
     } catch (err) {
-      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${cand.id}`);
+      logFirestoreError(err, OperationType.UPDATE, `teams/${activeTeamId}/candidates/${cand.id}`);
       showToast('Error logging call.');
     }
   };
 
   const handleCompleteFollowUp = async (cand: Candidate) => {
-    if (!cand.follow_up) return;
+    if (!cand.follow_up || !activeTeamId) return;
     const now = new Date().toISOString();
     const prev = cand.follow_up;
     const doneActivity: ActivityLogItem = {
@@ -728,7 +1363,7 @@ export default function App() {
     const nextLog = [doneActivity, ...(cand.activity_log || [])].slice(0, 500);
     try {
       await setDoc(
-        doc(db, 'teams', 'default-team', 'candidates', cand.id),
+        doc(db, 'teams', activeTeamId, 'candidates', cand.id),
         { id: cand.id, follow_up: null, activity_log: nextLog },
         { merge: true }
       );
@@ -739,12 +1374,13 @@ export default function App() {
       );
       showToast(`Follow-up completed for ${cand.full_name || 'Candidate'}`);
     } catch (err) {
-      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${cand.id}`);
+      logFirestoreError(err, OperationType.UPDATE, `teams/${activeTeamId}/candidates/${cand.id}`);
       showToast('Error completing follow-up.');
     }
   };
 
   const handleSaveFilter = async (filterData: Omit<SavedFilter, 'id' | 'createdAt' | 'createdBy'>) => {
+    if (!activeTeamId) return;
     const cleanName = filterData.name.trim().slice(0, 120);
     if (!cleanName) return;
     const id = `filter-${Date.now()}`;
@@ -765,25 +1401,27 @@ export default function App() {
       createdAt: new Date().toISOString()
     };
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'saved_filters', id), payload);
+      await setDoc(doc(db, 'teams', activeTeamId, 'saved_filters', id), payload);
       showToast(`Saved filter "${cleanName}"`);
     } catch (err) {
-      logFirestoreError(err, OperationType.CREATE, `teams/default-team/saved_filters/${id}`);
+      logFirestoreError(err, OperationType.CREATE, `teams/${activeTeamId}/saved_filters/${id}`);
       showToast('Error saving filter.');
     }
   };
 
   const handleDeleteSavedFilter = async (filterId: string) => {
+    if (!activeTeamId) return;
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'saved_filters', filterId));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'saved_filters', filterId));
       showToast('Removed saved filter.');
     } catch (err) {
-      logFirestoreError(err, OperationType.DELETE, `teams/default-team/saved_filters/${filterId}`);
+      logFirestoreError(err, OperationType.DELETE, `teams/${activeTeamId}/saved_filters/${filterId}`);
       showToast('Error deleting saved filter.');
     }
   };
 
   const handleAddStaffMember = async (email: string, role: 'admin' | 'recruiter') => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can invite staff.');
       return;
@@ -791,18 +1429,29 @@ export default function App() {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const inviteId = `invite-${Date.now()}`;
+      const now = new Date().toISOString();
       const inviteData = {
         id: inviteId,
+        teamId: activeTeamId,
         email: cleanEmail,
         role,
         invitedBy: firebaseUser?.email || 'Admin',
-        createdAt: new Date().toISOString(),
+        createdAt: now,
         status: 'pending'
       };
-      await setDoc(doc(db, 'teams', 'default-team', 'invites', inviteId), inviteData);
+      await setDoc(doc(db, 'teams', activeTeamId, 'invites', inviteId), inviteData);
+      await setDoc(doc(db, 'pending_invites', cleanEmail), {
+        email: cleanEmail,
+        teamId: activeTeamId,
+        inviteId,
+        role,
+        invitedBy: firebaseUser?.email || 'Admin',
+        createdAt: now
+      });
 
+      const inviteUrl = `${window.location.origin}?team=${encodeURIComponent(activeTeamId)}&invite=${encodeURIComponent(inviteId)}&email=${encodeURIComponent(cleanEmail)}`;
       const actionCodeSettings = {
-        url: window.location.origin,
+        url: inviteUrl,
         handleCodeInApp: true
       };
       await sendSignInLinkToEmail(auth, cleanEmail, actionCodeSettings);
@@ -816,13 +1465,15 @@ export default function App() {
   };
 
   const handleResendInvite = async (inv: any) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can resend invites.');
       return;
     }
     try {
+      const inviteUrl = `${window.location.origin}?team=${encodeURIComponent(activeTeamId)}&invite=${encodeURIComponent(inv.id)}&email=${encodeURIComponent(inv.email)}`;
       const actionCodeSettings = {
-        url: window.location.origin,
+        url: inviteUrl,
         handleCodeInApp: true
       };
       await sendSignInLinkToEmail(auth, inv.email, actionCodeSettings);
@@ -835,13 +1486,15 @@ export default function App() {
   };
 
   const handleCopyInviteLink = (inv: any) => {
-    const inviteLink = `${window.location.origin}?email=${encodeURIComponent(inv.email)}`;
+    if (!activeTeamId) return;
+    const inviteLink = `${window.location.origin}?team=${encodeURIComponent(activeTeamId)}&invite=${encodeURIComponent(inv.id)}&email=${encodeURIComponent(inv.email)}`;
     navigator.clipboard.writeText(inviteLink);
     showToast(`Invite link copied to clipboard for ${inv.email}!`);
   };
 
   const handleShareWhatsApp = (inv: any) => {
-    const inviteLink = `${window.location.origin}?email=${encodeURIComponent(inv.email)}`;
+    if (!activeTeamId) return;
+    const inviteLink = `${window.location.origin}?team=${encodeURIComponent(activeTeamId)}&invite=${encodeURIComponent(inv.id)}&email=${encodeURIComponent(inv.email)}`;
     const roleName = inv.role === 'admin' ? 'Admin' : 'Recruiter';
     const message = `Hi, you have been invited to join InTakeX as ${roleName}. Open ${inviteLink} and sign in with ${inv.email}.`;
     const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
@@ -849,12 +1502,17 @@ export default function App() {
   };
 
   const handleRemoveInvite = async (inviteId: string) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can remove invites.');
       return;
     }
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'invites', inviteId));
+      const targetInv = invites.find((i: any) => i.id === inviteId);
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'invites', inviteId));
+      if (targetInv?.email) {
+        await deleteDoc(doc(db, 'pending_invites', String(targetInv.email).toLowerCase())).catch(() => {});
+      }
       showToast('Invite removed successfully.');
     } catch (e: any) {
       console.error(e);
@@ -863,12 +1521,18 @@ export default function App() {
   };
 
   const handleRemoveStaffMember = async (uid: string) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can remove staff.');
       return;
     }
+    if (uid === firebaseUser?.uid) {
+      showToast('You cannot remove your own active admin account.');
+      return;
+    }
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'members', uid));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'members', uid));
+      await deleteDoc(doc(db, 'users', uid)).catch(() => {});
       showToast('Staff member removed from team.');
     } catch (e: any) {
       console.error(e);
@@ -877,12 +1541,14 @@ export default function App() {
   };
 
   const handleUpdateStaffRole = async (uid: string, newRole: 'admin' | 'recruiter') => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can change staff roles.');
       return;
     }
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'members', uid), { role: newRole }, { merge: true });
+      await setDoc(doc(db, 'teams', activeTeamId, 'members', uid), { role: newRole }, { merge: true });
+      await setDoc(doc(db, 'users', uid), { teamId: activeTeamId, role: newRole }, { merge: true }).catch(() => {});
       showToast(`Updated staff role to ${newRole === 'admin' ? 'Admin' : 'Recruiter'}.`);
     } catch (e: any) {
       console.error(e);
@@ -892,11 +1558,11 @@ export default function App() {
 
   const handleAddClient = async (clientData: Omit<Client, 'id'>) => {
     const userId = firebaseUser?.uid;
-    if (!userId) return;
+    if (!userId || !activeTeamId) return;
     try {
       const id = `client-${Date.now()}`;
       const newClient = { ...clientData, id, userId };
-      await setDoc(doc(db, 'teams', 'default-team', 'clients', id), newClient);
+      await setDoc(doc(db, 'teams', activeTeamId, 'clients', id), newClient);
       showToast(`Successfully added client ${clientData.company_name}!`);
     } catch (e: any) {
       console.error(e);
@@ -905,12 +1571,13 @@ export default function App() {
   };
 
   const handleDeleteClient = async (id: string) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can delete clients.');
       return;
     }
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'clients', id));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'clients', id));
       showToast('Client deleted successfully.');
     } catch (e: any) {
       console.error(e);
@@ -920,11 +1587,11 @@ export default function App() {
 
   const handleAddOpening = async (openingData: Omit<JobOpening, 'id'>) => {
     const userId = firebaseUser?.uid;
-    if (!userId) return;
+    if (!userId || !activeTeamId) return;
     try {
       const id = `opening-${Date.now()}`;
       const newOpening = { ...openingData, id, userId };
-      await setDoc(doc(db, 'teams', 'default-team', 'openings', id), newOpening);
+      await setDoc(doc(db, 'teams', activeTeamId, 'openings', id), newOpening);
       showToast(`Successfully created job opening for ${openingData.title}!`);
     } catch (e: any) {
       console.error(e);
@@ -933,12 +1600,13 @@ export default function App() {
   };
 
   const handleDeleteOpening = async (id: string) => {
+    if (!activeTeamId) return;
     if (userRole !== 'admin') {
       showToast('Access denied: Only Administrators can delete job openings.');
       return;
     }
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'openings', id));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'openings', id));
       showToast('Job opening deleted.');
     } catch (e: any) {
       console.error(e);
@@ -947,11 +1615,12 @@ export default function App() {
   };
 
   const handleUpdateOpeningStatus = async (id: string, status: 'Open' | 'On hold' | 'Closed') => {
+    if (!activeTeamId) return;
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'openings', id), { status }, { merge: true });
+      await setDoc(doc(db, 'teams', activeTeamId, 'openings', id), { status }, { merge: true });
       showToast(`Updated opening status to ${status}.`);
     } catch (e: any) {
-      logFirestoreError(e, OperationType.UPDATE, `teams/default-team/openings/${id}`);
+      logFirestoreError(e, OperationType.UPDATE, `teams/${activeTeamId}/openings/${id}`);
       showToast('Error updating opening status.');
     }
   };
@@ -975,6 +1644,7 @@ export default function App() {
     matchScore?: number | null,
     matchReason?: string | null
   ) => {
+    if (!activeTeamId) return;
     const opening = openings.find(o => o.id === openingId);
     const cand = candidates.find(c => c.id === candidateId);
     if (!opening || !cand) return;
@@ -1025,9 +1695,9 @@ export default function App() {
     const mappedStatus = mapPipelineStageToCandidateStatus(initialStage);
 
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'pipeline', entryId), entryPayload, { merge: true });
+      await setDoc(doc(db, 'teams', activeTeamId, 'pipeline', entryId), entryPayload, { merge: true });
       await setDoc(
-        doc(db, 'teams', 'default-team', 'candidates', candidateId),
+        doc(db, 'teams', activeTeamId, 'candidates', candidateId),
         {
           status: mappedStatus,
           tags: updatedTags,
@@ -1038,13 +1708,13 @@ export default function App() {
       );
       showToast(`Added ${cand.full_name || 'Candidate'} to "${opening.title}" (${initialStage})`);
     } catch (err) {
-      logFirestoreError(err, OperationType.WRITE, `teams/default-team/pipeline/${entryId}`);
+      logFirestoreError(err, OperationType.WRITE, `teams/${activeTeamId}/pipeline/${entryId}`);
       showToast('Error adding candidate to pipeline.');
     }
   };
 
   const handleMovePipelineStage = async (entry: PipelineEntry, newStage: PipelineStage) => {
-    if (entry.stage === newStage) return;
+    if (!activeTeamId || entry.stage === newStage) return;
     const opening = openings.find(o => o.id === entry.openingId);
     const cand = candidates.find(c => c.id === entry.candidateId);
     const client = opening ? clients.find(cl => cl.id === opening.clientId) : null;
@@ -1069,7 +1739,7 @@ export default function App() {
     };
 
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'pipeline', entry.id), updatedEntry, { merge: true });
+      await setDoc(doc(db, 'teams', activeTeamId, 'pipeline', entry.id), updatedEntry, { merge: true });
       if (cand) {
         const updatedHistory = [...(cand.stage_history || []), historyItem];
         const stageActivity: ActivityLogItem = {
@@ -1083,7 +1753,7 @@ export default function App() {
         const updatedActivityLog = [stageActivity, ...(cand.activity_log || [])].slice(0, 500);
         const mappedStatus = mapPipelineStageToCandidateStatus(newStage);
         await setDoc(
-          doc(db, 'teams', 'default-team', 'candidates', cand.id),
+          doc(db, 'teams', activeTeamId, 'candidates', cand.id),
           {
             status: mappedStatus,
             stage_history: updatedHistory,
@@ -1094,17 +1764,18 @@ export default function App() {
       }
       showToast(`Moved ${cand?.full_name || 'Candidate'} to ${newStage}`);
     } catch (err) {
-      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/pipeline/${entry.id}`);
+      logFirestoreError(err, OperationType.UPDATE, `teams/${activeTeamId}/pipeline/${entry.id}`);
       showToast('Error updating candidate pipeline stage.');
     }
   };
 
   const handleRemoveFromPipeline = async (entryId: string) => {
+    if (!activeTeamId) return;
     try {
-      await deleteDoc(doc(db, 'teams', 'default-team', 'pipeline', entryId));
+      await deleteDoc(doc(db, 'teams', activeTeamId, 'pipeline', entryId));
       showToast('Removed candidate from pipeline board.');
     } catch (err) {
-      logFirestoreError(err, OperationType.DELETE, `teams/default-team/pipeline/${entryId}`);
+      logFirestoreError(err, OperationType.DELETE, `teams/${activeTeamId}/pipeline/${entryId}`);
       showToast('Error removing candidate from pipeline.');
     }
   };
@@ -1119,7 +1790,34 @@ export default function App() {
     setActiveTab('all');
   };
 
-  if (authInitializing) {
+  const handleSaveBranding = async (next: CompanyBranding) => {
+    if (!activeTeamId) return;
+    const cleanName = (next.company_name || 'InTakeX Staffing').trim().slice(0, 200);
+    const cleanTagline = (next.tagline || '').trim().slice(0, 200) || null;
+    const cleanLogo =
+      typeof next.logo_data_url === 'string' && next.logo_data_url.length <= 250000
+        ? next.logo_data_url
+        : null;
+    const payload = {
+      company_name: cleanName,
+      tagline: cleanTagline,
+      logo_data_url: cleanLogo,
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUserName.slice(0, 200)
+    };
+    try {
+      await setDoc(doc(db, 'teams', activeTeamId, 'settings', 'branding'), payload);
+      setCompanyBranding(payload);
+      setHasCustomBranding(true);
+      showToast('Company branding saved for client exports.');
+    } catch (err) {
+      logFirestoreError(err, OperationType.WRITE, `teams/${activeTeamId}/settings/branding`);
+      showToast('Could not save company branding.');
+      throw err;
+    }
+  };
+
+  if (authInitializing || (firebaseUser && !teamReady)) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center font-sans">
         <div className="flex flex-col items-center space-y-4">
@@ -1332,7 +2030,7 @@ export default function App() {
           <SidebarButton active={activeTab === 'team'} onClick={() => { setActiveTab('team'); setMobileMenuOpen(false); }} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           
           <button
-            onClick={() => signOut(auth)}
+            onClick={handleSignOut}
             className="w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-medium text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
           >
             <LogOut className="w-5 h-5" />
@@ -1396,7 +2094,7 @@ export default function App() {
           </div>
 
           <button
-            onClick={() => signOut(auth)}
+            onClick={handleSignOut}
             className="w-full flex items-center space-x-3 px-4 py-2.5 rounded-xl font-semibold text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
           >
             <LogOut className="w-4 h-4" />
@@ -1424,7 +2122,7 @@ export default function App() {
           </span>
         </header>
 
-        <div className="p-4 sm:p-6 md:p-8 flex-1">
+        <div key={activeTeamId || firebaseUser.uid} className="p-4 sm:p-6 md:p-8 flex-1">
           {activeTab === 'dashboard' && (
             <DashboardView
               candidates={candidates}
@@ -1438,21 +2136,36 @@ export default function App() {
             />
           )}
           {activeTab === 'add' && (
-            <AddCandidateView onCandidateAdded={handleAttemptAddCandidate} />
+            <AddCandidateView teamId={activeTeamId} onCandidateAdded={handleAttemptAddCandidate} />
           )}
           {activeTab === 'bulk' && (
-            <BulkUploadView onCandidatesAdded={async (newCands) => {
+            <BulkUploadView teamId={activeTeamId} onCandidatesAdded={async (newCands) => {
               const userId = firebaseUser?.uid;
-              if (!userId) return;
-              try {
-                for (const c of newCands) {
-                  const toSave = { ...c, status: 'New', notes: '', userId };
-                  await setDoc(doc(db, 'teams', 'default-team', 'candidates', toSave.id), toSave);
+              if (!userId || !activeTeamId) return;
+              let savedCount = 0;
+              let failedCount = 0;
+              for (const c of newCands) {
+                const toSave = sanitizeCandidateForWrite(
+                  { ...c, status: 'New', notes: '', userId },
+                  c.id,
+                  userId
+                );
+                try {
+                  await setDoc(doc(db, 'teams', activeTeamId, 'candidates', toSave.id), toSave);
+                  savedCount += 1;
+                } catch (e: any) {
+                  failedCount += 1;
+                  logFirestoreError(e, OperationType.CREATE, `teams/${activeTeamId}/candidates/${toSave.id}`);
                 }
-                showToast(`Successfully bulk imported ${newCands.length} candidates!`);
+              }
+              if (savedCount > 0) {
+                showToast(
+                  failedCount > 0
+                    ? `Imported ${savedCount} candidates (${failedCount} failed to save).`
+                    : `Successfully bulk imported ${savedCount} candidates!`
+                );
                 setActiveTab('all');
-              } catch (e: any) {
-                console.error(e);
+              } else {
                 showToast('Error saving bulk imported candidates.');
               }
             }} />
@@ -1462,6 +2175,7 @@ export default function App() {
           )}
           {activeTab === 'all' && (
             <AllCandidatesView
+              teamId={activeTeamId}
               candidates={candidates}
               initialFilters={initialFilters}
               savedFilters={savedFilters}
@@ -1469,6 +2183,7 @@ export default function App() {
               onDeleteSavedFilter={handleDeleteSavedFilter}
               onDelete={handleDeleteCandidate}
               onView={(c) => setSelectedCandidate(c)}
+              onShareCandidates={(list) => setShareModalCandidates(list)}
               onNavigateAdd={() => setActiveTab('add')}
               userRole={userRole}
               currentUserName={currentUserName}
@@ -1529,7 +2244,21 @@ export default function App() {
           pipelineEntries={pipelineEntries}
           onUpdate={handleUpdateCandidate}
           onMarkContacted={handleMarkAsContacted}
+          onShareWithClient={(c) => setShareModalCandidates([c])}
           onClose={() => setSelectedCandidate(null)}
+          showToast={showToast}
+        />
+      )}
+
+      {shareModalCandidates && shareModalCandidates.length > 0 && (
+        <ShareWithClientModal
+          candidates={shareModalCandidates}
+          branding={companyBranding}
+          hasCustomBranding={hasCustomBranding}
+          clients={clients}
+          openings={openings}
+          onSaveBranding={handleSaveBranding}
+          onClose={() => setShareModalCandidates(null)}
           showToast={showToast}
         />
       )}
@@ -1937,7 +2666,24 @@ function DashboardView({
   );
 }
 
-function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidate) => void }) {
+async function uploadResumeToTeamStorage(
+  teamId: string | null,
+  candidateId: string,
+  file: File
+): Promise<string | undefined> {
+  if (!teamId || !file) return undefined;
+  try {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 120) || 'resume';
+    const storageRef = ref(storage, `teams/${teamId}/resumes/${candidateId}/${safeName}`);
+    await uploadBytes(storageRef, file);
+    return await getDownloadURL(storageRef);
+  } catch (err) {
+    console.warn('Team resume storage upload skipped:', err);
+    return undefined;
+  }
+}
+
+function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null; onCandidateAdded: (c: Candidate) => void }) {
   const [activeMode, setActiveMode] = useState<'upload' | 'paste' | 'manual'>('upload');
   const [file, setFile] = useState<File | null>(null);
   const [pasteText, setPasteText] = useState('');
@@ -2018,8 +2764,13 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
         throw new Error(data.error || 'Failed to parse resume');
       }
 
+      const candId = `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+      const uploadedResumeUrl = activeMode === 'upload' && file
+        ? await uploadResumeToTeamStorage(teamId, candId, file)
+        : undefined;
+
       const newCand: Candidate = {
-        id: `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        id: candId,
         full_name: data.full_name || 'Unnamed Candidate',
         email: data.email || null,
         phone: data.phone || null,
@@ -2046,6 +2797,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
         missing_fields: Array.isArray(data.missing_fields) ? data.missing_fields : [],
         parsed_at: new Date().toISOString(),
         original_filename: file?.name || 'pasted_resume.txt',
+        ...(uploadedResumeUrl ? { resume_url: uploadedResumeUrl } : {}),
         status: 'New',
         notes: '',
         tags: []
@@ -2375,7 +3127,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
   );
 }
 
-function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Candidate[]) => Promise<void> }) {
+function BulkUploadView({ teamId, onCandidatesAdded }: { teamId: string | null; onCandidatesAdded: (cands: Candidate[]) => Promise<void> }) {
   const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
@@ -2431,8 +3183,10 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
 
           const data = await res.json();
           if (res.ok) {
+            const candId = `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+            const uploadedResumeUrl = await uploadResumeToTeamStorage(teamId, candId, file);
             parsedResults.push({
-              id: `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+              id: candId,
               full_name: data.full_name || file.name.replace(/\.[^/.]+$/, ''),
               email: data.email || null,
               phone: data.phone || null,
@@ -2458,6 +3212,7 @@ function BulkUploadView({ onCandidatesAdded }: { onCandidatesAdded: (cands: Cand
               missing_fields: Array.isArray(data.missing_fields) ? data.missing_fields : [],
               parsed_at: new Date().toISOString(),
               original_filename: file.name,
+              ...(uploadedResumeUrl ? { resume_url: uploadedResumeUrl } : {}),
               status: 'New',
               notes: '',
               tags: []
@@ -2675,6 +3430,7 @@ function MatchJobView({ candidates, onViewCandidate }: { candidates: Candidate[]
 }
 
 function AllCandidatesView({
+  teamId,
   candidates,
   initialFilters,
   savedFilters,
@@ -2682,11 +3438,13 @@ function AllCandidatesView({
   onDeleteSavedFilter,
   onDelete,
   onView,
+  onShareCandidates,
   onNavigateAdd,
   userRole,
   currentUserName,
   showToast
 }: {
+  teamId: string | null;
   candidates: Candidate[];
   initialFilters: any;
   savedFilters: SavedFilter[];
@@ -2694,6 +3452,7 @@ function AllCandidatesView({
   onDeleteSavedFilter: (id: string) => Promise<void> | void;
   onDelete: (id: string) => void;
   onView: (c: Candidate) => void;
+  onShareCandidates: (list: Candidate[]) => void;
   onNavigateAdd: () => void;
   userRole: string;
   currentUserName: string;
@@ -2939,6 +3698,7 @@ function AllCandidatesView({
   };
 
   const handleBulkStatusApply = async () => {
+    if (!teamId) return;
     const now = new Date().toISOString();
     try {
       for (const id of selectedIds) {
@@ -2955,7 +3715,7 @@ function AllCandidatesView({
           };
           const nextLog = [statusActivity, ...(cand.activity_log || [])].slice(0, 500);
           await setDoc(
-            doc(db, 'teams', 'default-team', 'candidates', id),
+            doc(db, 'teams', teamId, 'candidates', id),
             { id, status: bulkStatusValue, activity_log: nextLog },
             { merge: true }
           );
@@ -2965,13 +3725,13 @@ function AllCandidatesView({
       setSelectedIds([]);
       showToast(`Updated status for selected candidates to ${bulkStatusValue}.`);
     } catch (err) {
-      logFirestoreError(err, OperationType.UPDATE, 'teams/default-team/candidates');
+      logFirestoreError(err, OperationType.UPDATE, `teams/${teamId}/candidates`);
       showToast('Error updating candidate statuses.');
     }
   };
 
   const handleBulkTagApply = async () => {
-    if (!bulkTagValue.trim()) return;
+    if (!teamId || !bulkTagValue.trim()) return;
     const tag = bulkTagValue.trim();
     try {
       for (const id of selectedIds) {
@@ -2980,7 +3740,7 @@ function AllCandidatesView({
           const currentTags = cand.tags || [];
           if (!currentTags.includes(tag)) {
             await setDoc(
-              doc(db, 'teams', 'default-team', 'candidates', id),
+              doc(db, 'teams', teamId, 'candidates', id),
               { id, tags: [...currentTags, tag] },
               { merge: true }
             );
@@ -2992,7 +3752,7 @@ function AllCandidatesView({
       setSelectedIds([]);
       showToast(`Added tag "${tag}" to selected candidates.`);
     } catch (err) {
-      logFirestoreError(err, OperationType.UPDATE, 'teams/default-team/candidates');
+      logFirestoreError(err, OperationType.UPDATE, `teams/${teamId}/candidates`);
       showToast('Error adding tags to candidates.');
     }
   };
@@ -3300,9 +4060,20 @@ function AllCandidatesView({
         </div>
 
         {selectedIds.length > 0 && (
-          <div className="flex items-center justify-between bg-blue-50 dark:bg-blue-950/40 p-3 rounded-xl border border-blue-200 dark:border-blue-900 animate-fade-in">
-            <span className="text-xs font-bold text-blue-800 dark:text-blue-300 px-2">{selectedIds.length} candidates selected</span>
-            <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50 dark:bg-blue-950/40 p-3 rounded-xl border border-blue-200 dark:border-blue-900 animate-fade-in">
+            <span className="text-xs font-bold text-blue-800 dark:text-blue-300 px-2">{selectedIds.length} candidate{selectedIds.length === 1 ? '' : 's'} selected</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  const chosen = candidates.filter((c) => selectedIds.includes(c.id));
+                  if (chosen.length > 0) onShareCandidates(chosen);
+                }}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-xs shadow-sm flex items-center space-x-1.5 transition-all"
+                title="Export selected candidates as a client-safe PDF or Excel file (hides phone & email)"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share with Client (PDF / Excel)</span>
+              </button>
               <button
                 onClick={() => setBulkStatusModal(true)}
                 className="px-3 py-1.5 bg-blue-600 text-white font-bold rounded-lg text-xs shadow-sm hover:bg-blue-700"
@@ -3432,13 +4203,20 @@ function AllCandidatesView({
                       </div>
                     </td>
                     <td className="py-3.5 px-3 text-right">
-                      <div className="flex items-center justify-end space-x-2">
+                      <div className="flex items-center justify-end space-x-1.5">
                         <button
                           onClick={() => onView(c)}
                           className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 transition-all"
                           title="View Profile"
                         >
                           <Eye className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => onShareCandidates([c])}
+                          className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 transition-all"
+                          title="Share with Client (1-Page PDF)"
+                        >
+                          <Share2 className="w-4 h-4" />
                         </button>
                         {userRole === 'admin' && (
                           <button

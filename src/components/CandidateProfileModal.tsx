@@ -27,7 +27,8 @@ import {
   Trash2,
   Sparkles,
   UserCheck,
-  FileText
+  FileText,
+  Share2
 } from 'lucide-react';
 import type {
   Candidate,
@@ -106,6 +107,7 @@ interface CandidateProfileModalProps {
   pipelineEntries: PipelineEntry[];
   onUpdate: (updated: Candidate, silentToast?: boolean) => Promise<void> | void;
   onMarkContacted: (candidate: Candidate, callNote?: string) => Promise<void> | void;
+  onShareWithClient: (candidate: Candidate) => void;
   onClose: () => void;
   showToast: (msg: string) => void;
 }
@@ -132,6 +134,7 @@ export default function CandidateProfileModal({
   pipelineEntries,
   onUpdate,
   onMarkContacted,
+  onShareWithClient,
   onClose,
   showToast
 }: CandidateProfileModalProps) {
@@ -665,6 +668,14 @@ Summary: ${candidate.summary || 'N/A'}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                onClick={() => onShareWithClient(candidate)}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-sm shadow-indigo-500/20 flex items-center space-x-1.5 transition-all"
+                title="Generate a client-safe 1-page PDF (hides phone & email)"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share with Client</span>
+              </button>
               <button
                 onClick={() => onMarkContacted(candidate)}
                 className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm shadow-emerald-500/20 flex items-center space-x-1.5 transition-all"

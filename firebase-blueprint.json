@@ -1,32 +1,68 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated staff user profile and role metadata",
+    "UserRecord": {
+      "title": "UserRecord",
+      "description": "Minimal per-user pointer storing only the user's teamId and role",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "recruiter"] }
+      },
+      "required": ["teamId", "role"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Isolated tenant workspace metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "ownerUid", "createdAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authenticated staff member belonging to a specific team with assigned role",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "displayName": { "type": "string", "maxLength": 150 },
         "role": { "type": "string", "enum": ["admin", "recruiter"] },
-        "teamId": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "maxLength": 100 }
+        "createdAt": { "type": "string", "maxLength": 100 },
+        "inviteId": { "type": "string", "maxLength": 128 }
       },
-      "required": ["uid", "email", "role"]
+      "required": ["uid", "email", "role", "createdAt"]
     },
     "TeamInvite": {
       "title": "TeamInvite",
-      "description": "Pending or accepted invitation for a staff member to join the team",
+      "description": "Pending or accepted invitation for a staff member to join a specific team",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "teamId": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "role": { "type": "string", "enum": ["admin", "recruiter"] },
         "invitedBy": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "maxLength": 100 },
         "status": { "type": "string", "enum": ["pending", "accepted"] }
       },
-      "required": ["id", "email", "role", "status"]
+      "required": ["id", "teamId", "email", "role", "status"]
+    },
+    "PendingInviteLookup": {
+      "title": "PendingInviteLookup",
+      "description": "Exact-email lookup record allowing an invited user to discover their pending team invite without listing any team data",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "teamId": { "type": "string", "maxLength": 128 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "recruiter"] },
+        "invitedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["email", "teamId", "inviteId", "role", "createdAt"]
     },
     "Candidate": {
       "title": "Candidate",
@@ -62,7 +98,7 @@
         "status": { "type": "string", "maxLength": 100 },
         "notes": { "type": "string", "maxLength": 20000 },
         "userId": { "type": "string", "maxLength": 128 },
-        "resume_url": { "type": "string", "maxLength": 500000 },
+        "resume_url": { "type": "string", "maxLength": 1048576 },
         "tags": { "type": "array" },
         "stage_history": { "type": "array" },
         "activity_log": { "type": "array" },
@@ -106,6 +142,17 @@
       },
       "required": ["id", "clientId", "title", "status"]
     },
+    "TeamTag": {
+      "title": "TeamTag",
+      "description": "Custom tag definition scoped to a team",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "name"]
+    },
     "PipelineEntry": {
       "title": "PipelineEntry",
       "description": "Candidate placement tracking record for a specific job opening Kanban stage",
@@ -148,15 +195,36 @@
         "createdAt": { "type": "string", "maxLength": 100 }
       },
       "required": ["id", "name", "createdAt"]
+    },
+    "CompanyBranding": {
+      "title": "CompanyBranding",
+      "description": "Recruitment agency company name, tagline, and logo used on client-facing candidate profile PDFs and Excel exports",
+      "type": "object",
+      "properties": {
+        "company_name": { "type": "string", "maxLength": 200 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "logo_data_url": { "type": "string", "maxLength": 250000 },
+        "updatedAt": { "type": "string", "maxLength": 100 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["company_name", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Staff user profile records"
+      "schema": { "$ref": "#/entities/UserRecord" },
+      "description": "Minimal per-user team pointer storing only teamId and role"
+    },
+    "/pending_invites/{inviteEmail}": {
+      "schema": { "$ref": "#/entities/PendingInviteLookup" },
+      "description": "Exact-email single-document lookup pointer for pending team invites (no listing)"
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Isolated tenant workspace document"
     },
     "/teams/{teamId}/members/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
+      "schema": { "$ref": "#/entities/TeamMember" },
       "description": "Team membership and RBAC role assignments"
     },
     "/teams/{teamId}/invites/{inviteId}": {
@@ -165,23 +233,35 @@
     },
     "/teams/{teamId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/Candidate" },
-      "description": "Shared team candidate vault"
+      "description": "Team-isolated candidate vault"
     },
     "/teams/{teamId}/clients/{clientId}": {
       "schema": { "$ref": "#/entities/Client" },
-      "description": "Shared team client companies"
+      "description": "Team-isolated client companies"
     },
     "/teams/{teamId}/openings/{openingId}": {
       "schema": { "$ref": "#/entities/JobOpening" },
-      "description": "Shared team job openings linked to clients"
+      "description": "Team-isolated job openings linked to clients"
+    },
+    "/teams/{teamId}/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/JobOpening" },
+      "description": "Team-isolated jobs collection"
+    },
+    "/teams/{teamId}/tags/{tagId}": {
+      "schema": { "$ref": "#/entities/TeamTag" },
+      "description": "Team-isolated tags collection"
     },
     "/teams/{teamId}/pipeline/{entryId}": {
       "schema": { "$ref": "#/entities/PipelineEntry" },
-      "description": "Kanban pipeline entries linking candidates to job openings and stages"
+      "description": "Team-isolated Kanban pipeline entries"
     },
     "/teams/{teamId}/saved_filters/{filterId}": {
       "schema": { "$ref": "#/entities/SavedFilter" },
-      "description": "Team saved candidate search filter presets"
+      "description": "Team-isolated saved candidate search filter presets"
+    },
+    "/teams/{teamId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CompanyBranding" },
+      "description": "Team-isolated settings including company branding for client exports"
     }
   }
 }

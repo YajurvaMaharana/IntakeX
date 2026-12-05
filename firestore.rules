@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default deny catch-all
+    // Default deny catch-all — deny everything unless explicitly permitted below
     match /{document=**} {
       allow read, write: if false;
     }
@@ -19,90 +19,153 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isBootstrappedAdmin() {
+    // Strictly scoped ONLY for one-time migration of legacy default-team data belonging to the original Admin account
+    function isLegacyDefaultTeamOwner() {
       return isSignedIn() &&
-        request.auth.token.email == 'valentinine14feb@gmail.com' &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'valentinine14feb@gmail.com' &&
         request.auth.token.email_verified == true;
     }
 
+    // Strict tenant membership gate: user must exist in teams/{teamId}/members/{uid}.
+    // Legacy 'default-team' is explicitly blocked from normal member access so no other account can ever read it.
     function isTeamMember(teamId) {
       return isSignedIn() &&
+        isValidId(teamId) &&
+        teamId != 'default-team' &&
         exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
     }
 
     function isTeamAdmin(teamId) {
-      return isBootstrappedAdmin() || (
-        isTeamMember(teamId) &&
-        get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == 'admin'
-      );
+      return isTeamMember(teamId) &&
+        get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == 'admin';
     }
 
     function isOptionalString(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    function isOptionalStringOrNumber(data, field, maxLen) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is string && data[field].size() <= maxLen) ||
-        (data[field] is number);
-    }
-
-    function isOptionalStringOrTimestamp(data, field, maxLen) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is string && data[field].size() <= maxLen) ||
-        (data[field] is timestamp);
-    }
-
     function isOptionalList(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxLen);
     }
 
+    function isOptStr(v, maxLen) {
+      return v == null || (v is string && v.size() <= maxLen);
+    }
+
+    function isOptList(v, maxLen) {
+      return v == null || (v is list && v.size() <= maxLen);
+    }
+
+    function isOptAvail(v) {
+      return v == null || v in ['Immediately', '15 days', '30 days', '60+ days'];
+    }
+
     function isOptionalFollowUp(data) {
-      return !('follow_up' in data) || data.follow_up == null || (
-        data.follow_up is map &&
-        ('date' in data.follow_up) &&
-        data.follow_up.date is string && data.follow_up.date.size() <= 30 &&
-        isOptionalString(data.follow_up, 'note', 2000) &&
-        isOptionalString(data.follow_up, 'setBy', 200) &&
-        isOptionalString(data.follow_up, 'setAt', 100)
+      let f = data.get('follow_up', null);
+      return f == null || (
+        f is map &&
+        f.get('date', null) is string &&
+        f.get('date', '').size() <= 30 &&
+        isOptStr(f.get('note', null), 2000) &&
+        isOptStr(f.get('setBy', null), 200) &&
+        isOptStr(f.get('setAt', null), 100)
       );
     }
 
+    function isValidUserRecord(data) {
+      return data.keys().hasAll(['teamId', 'role']) &&
+        data.keys().hasOnly(['teamId', 'role']) &&
+        isValidId(data.teamId) &&
+        data.teamId != 'default-team' &&
+        data.role in ['admin', 'recruiter'];
+    }
+
+    function isValidTeamRoot(data, teamId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'createdAt']) &&
+        data.id == teamId &&
+        data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128 &&
+        data.createdAt is string && data.createdAt.size() <= 100;
+    }
+
+    function isValidTeamMember(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'inviteId']) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() <= 200 &&
+        isOptionalString(data, 'displayName', 150) &&
+        data.role in ['admin', 'recruiter'] &&
+        data.createdAt is string && data.createdAt.size() <= 100 &&
+        isOptionalString(data, 'inviteId', 128);
+    }
+
+    function isValidTeamMemberUpdate(data, prev) {
+      let affected = data.diff(prev).affectedKeys();
+      return affected.hasOnly(['role', 'displayName']) &&
+        data.role in ['admin', 'recruiter'] &&
+        isOptionalString(data, 'displayName', 150);
+    }
+
+    function isValidTeamInvite(data, teamId) {
+      return data.keys().hasAll(['id', 'teamId', 'email', 'role', 'status']) &&
+        data.keys().hasOnly(['id', 'teamId', 'email', 'role', 'invitedBy', 'createdAt', 'status']) &&
+        isValidId(data.id) &&
+        data.teamId == teamId &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 200 &&
+        data.role in ['admin', 'recruiter'] &&
+        data.status in ['pending', 'accepted'] &&
+        isOptionalString(data, 'invitedBy', 200) &&
+        isOptionalString(data, 'createdAt', 100);
+    }
+
+    function isValidPendingInvite(data, inviteEmail) {
+      return data.keys().hasAll(['email', 'teamId', 'inviteId', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'teamId', 'inviteId', 'role', 'invitedBy', 'createdAt']) &&
+        data.email is string && data.email.lower() == inviteEmail && data.email.size() <= 200 &&
+        isValidId(data.teamId) && data.teamId != 'default-team' &&
+        isValidId(data.inviteId) &&
+        data.role in ['admin', 'recruiter'] &&
+        isOptionalString(data, 'invitedBy', 200) &&
+        data.createdAt is string && data.createdAt.size() <= 100;
+    }
+
     function isValidCandidate(data) {
-      return (!('id' in data) || data.id == null || isValidId(data.id)) &&
-        isOptionalString(data, 'full_name', 500) &&
-        isOptionalString(data, 'email', 300) &&
-        isOptionalStringOrNumber(data, 'phone', 100) &&
-        isOptionalString(data, 'linkedin', 1000) &&
-        isOptionalString(data, 'city', 200) &&
-        isOptionalString(data, 'state', 200) &&
-        isOptionalString(data, 'country', 200) &&
-        isOptionalString(data, 'department', 200) &&
-        isOptionalString(data, 'job_title', 500) &&
-        isOptionalString(data, 'seniority', 200) &&
-        isOptionalString(data, 'current_employer', 500) &&
-        isOptionalString(data, 'highest_education', 500) &&
-        isOptionalString(data, 'university', 500) &&
-        isOptionalStringOrNumber(data, 'notice_period', 200) &&
-        isOptionalStringOrNumber(data, 'expected_salary', 200) &&
-        isOptionalString(data, 'summary', 20000) &&
-        isOptionalString(data, 'notes', 20000) &&
-        isOptionalString(data, 'status', 100) &&
-        isOptionalStringOrTimestamp(data, 'parsed_at', 100) &&
-        isOptionalString(data, 'original_filename', 500) &&
-        isOptionalString(data, 'resume_url', 500000) &&
-        isOptionalString(data, 'userId', 128) &&
-        isOptionalString(data, 'last_contacted_at', 100) &&
-        isOptionalList(data, 'skills', 200) &&
-        isOptionalList(data, 'tools', 200) &&
-        isOptionalList(data, 'certifications', 200) &&
-        isOptionalList(data, 'languages', 100) &&
-        isOptionalList(data, 'missing_fields', 200) &&
-        isOptionalList(data, 'tags', 200) &&
-        isOptionalList(data, 'stage_history', 500) &&
-        isOptionalList(data, 'activity_log', 500) &&
+      return data.keys().size() <= 45 &&
+        isOptStr(data.get('full_name', null), 500) &&
+        isOptStr(data.get('email', null), 300) &&
+        isOptStr(data.get('summary', null), 20000) &&
+        isOptStr(data.get('notes', null), 20000) &&
+        isOptStr(data.get('status', null), 100) &&
+        isOptStr(data.get('resume_url', null), 1048576) &&
+        isOptStr(data.get('userId', null), 128) &&
+        isOptList(data.get('skills', null), 200) &&
+        isOptList(data.get('tools', null), 200) &&
+        isOptList(data.get('tags', null), 200) &&
+        isOptList(data.get('stage_history', null), 500) &&
+        isOptList(data.get('activity_log', null), 500) &&
         isOptionalFollowUp(data) &&
-        (!('availability' in data) || data.availability == null || data.availability in ['Immediately', '15 days', '30 days', '60+ days']);
+        isOptAvail(data.get('availability', null));
+    }
+
+    function isValidCandidateUpdate(data, prev) {
+      let affected = data.diff(prev).affectedKeys();
+      return data.keys().size() <= 45 &&
+        (!affected.hasAny(['id']) || (data.id is string && isValidId(data.id))) &&
+        (!affected.hasAny(['full_name']) || isOptStr(data.get('full_name', null), 500)) &&
+        (!affected.hasAny(['email']) || isOptStr(data.get('email', null), 300)) &&
+        (!affected.hasAny(['summary']) || isOptStr(data.get('summary', null), 20000)) &&
+        (!affected.hasAny(['notes']) || isOptStr(data.get('notes', null), 20000)) &&
+        (!affected.hasAny(['status']) || isOptStr(data.get('status', null), 100)) &&
+        (!affected.hasAny(['resume_url']) || isOptStr(data.get('resume_url', null), 1048576)) &&
+        (!affected.hasAny(['userId']) || isOptStr(data.get('userId', null), 128)) &&
+        (!affected.hasAny(['skills']) || isOptList(data.get('skills', null), 200)) &&
+        (!affected.hasAny(['tools']) || isOptList(data.get('tools', null), 200)) &&
+        (!affected.hasAny(['tags']) || isOptList(data.get('tags', null), 200)) &&
+        (!affected.hasAny(['stage_history']) || isOptList(data.get('stage_history', null), 500)) &&
+        (!affected.hasAny(['activity_log']) || isOptList(data.get('activity_log', null), 500)) &&
+        (!affected.hasAny(['follow_up']) || isOptionalFollowUp(data)) &&
+        (!affected.hasAny(['availability']) || isOptAvail(data.get('availability', null)));
     }
 
     function isValidClient(data) {
@@ -133,6 +196,14 @@ service cloud.firestore {
         isOptionalString(data, 'userId', 128);
     }
 
+    function isValidTeamTag(data) {
+      return data.keys().hasAll(['id', 'name']) &&
+        data.keys().hasOnly(['id', 'name', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+        isOptionalString(data, 'createdAt', 100);
+    }
+
     function isValidPipelineEntry(data) {
       return data.keys().hasAll(['id', 'openingId', 'candidateId', 'stage', 'updatedAt']) &&
         data.keys().hasOnly(['id', 'openingId', 'candidateId', 'stage', 'addedAt', 'updatedAt', 'updatedBy', 'matchScore', 'matchReason', 'notes']) &&
@@ -146,89 +217,6 @@ service cloud.firestore {
         (!('matchScore' in data) || data.matchScore == null || (data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100)) &&
         isOptionalString(data, 'matchReason', 1000) &&
         isOptionalString(data, 'notes', 2000);
-    }
-
-    // Users collection
-    match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isTeamAdmin('default-team'));
-      allow list: if isTeamAdmin('default-team');
-      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
-        request.resource.data.role in ['admin', 'recruiter'];
-      allow update: if isSignedIn() && isValidId(userId) && (
-        isTeamAdmin('default-team') ||
-        (isOwner(userId) && request.resource.data.role == resource.data.role)
-      );
-      allow delete: if isTeamAdmin('default-team') && isValidId(userId);
-    }
-
-    // Team members
-    match /teams/{teamId}/members/{userId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(teamId) && isValidId(userId) &&
-        (isOwner(userId) || isTeamAdmin(teamId)) &&
-        request.resource.data.role in ['admin', 'recruiter'];
-      allow update: if isSignedIn() && isValidId(teamId) && isValidId(userId) && (
-        isTeamAdmin(teamId) ||
-        (isOwner(userId) && request.resource.data.role == resource.data.role)
-      );
-      allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(userId);
-    }
-
-    // Team invites
-    match /teams/{teamId}/invites/{inviteId} {
-      allow read: if isSignedIn();
-      allow create: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(inviteId) &&
-        request.resource.data.keys().hasAll(['id', 'email', 'role', 'status']) &&
-        request.resource.data.role in ['admin', 'recruiter'] &&
-        request.resource.data.status in ['pending', 'accepted'];
-      allow update: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && (
-        isTeamAdmin(teamId) ||
-        (
-          request.auth.token.email != null &&
-          resource.data.email.lower() == request.auth.token.email.lower() &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
-          request.resource.data.status == 'accepted'
-        )
-      );
-      allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(inviteId);
-    }
-
-    function isValidCandidateUpdate(data, prev) {
-      let affected = data.diff(prev).affectedKeys();
-      return (!affected.hasAny(['id']) || (data.id is string && isValidId(data.id))) &&
-        (!affected.hasAny(['full_name']) || isOptionalString(data, 'full_name', 500)) &&
-        (!affected.hasAny(['email']) || isOptionalString(data, 'email', 300)) &&
-        (!affected.hasAny(['phone']) || isOptionalStringOrNumber(data, 'phone', 100)) &&
-        (!affected.hasAny(['linkedin']) || isOptionalString(data, 'linkedin', 1000)) &&
-        (!affected.hasAny(['city']) || isOptionalString(data, 'city', 200)) &&
-        (!affected.hasAny(['state']) || isOptionalString(data, 'state', 200)) &&
-        (!affected.hasAny(['country']) || isOptionalString(data, 'country', 200)) &&
-        (!affected.hasAny(['department']) || isOptionalString(data, 'department', 200)) &&
-        (!affected.hasAny(['job_title']) || isOptionalString(data, 'job_title', 500)) &&
-        (!affected.hasAny(['seniority']) || isOptionalString(data, 'seniority', 200)) &&
-        (!affected.hasAny(['current_employer']) || isOptionalString(data, 'current_employer', 500)) &&
-        (!affected.hasAny(['highest_education']) || isOptionalString(data, 'highest_education', 500)) &&
-        (!affected.hasAny(['university']) || isOptionalString(data, 'university', 500)) &&
-        (!affected.hasAny(['notice_period']) || isOptionalStringOrNumber(data, 'notice_period', 200)) &&
-        (!affected.hasAny(['expected_salary']) || isOptionalStringOrNumber(data, 'expected_salary', 200)) &&
-        (!affected.hasAny(['summary']) || isOptionalString(data, 'summary', 20000)) &&
-        (!affected.hasAny(['notes']) || isOptionalString(data, 'notes', 20000)) &&
-        (!affected.hasAny(['status']) || isOptionalString(data, 'status', 100)) &&
-        (!affected.hasAny(['parsed_at']) || isOptionalStringOrTimestamp(data, 'parsed_at', 100)) &&
-        (!affected.hasAny(['original_filename']) || isOptionalString(data, 'original_filename', 500)) &&
-        (!affected.hasAny(['resume_url']) || isOptionalString(data, 'resume_url', 500000)) &&
-        (!affected.hasAny(['userId']) || isOptionalString(data, 'userId', 128)) &&
-        (!affected.hasAny(['last_contacted_at']) || isOptionalString(data, 'last_contacted_at', 100)) &&
-        (!affected.hasAny(['skills']) || isOptionalList(data, 'skills', 200)) &&
-        (!affected.hasAny(['tools']) || isOptionalList(data, 'tools', 200)) &&
-        (!affected.hasAny(['certifications']) || isOptionalList(data, 'certifications', 200)) &&
-        (!affected.hasAny(['languages']) || isOptionalList(data, 'languages', 100)) &&
-        (!affected.hasAny(['missing_fields']) || isOptionalList(data, 'missing_fields', 200)) &&
-        (!affected.hasAny(['tags']) || isOptionalList(data, 'tags', 200)) &&
-        (!affected.hasAny(['stage_history']) || isOptionalList(data, 'stage_history', 500)) &&
-        (!affected.hasAny(['activity_log']) || isOptionalList(data, 'activity_log', 500)) &&
-        (!affected.hasAny(['follow_up']) || isOptionalFollowUp(data)) &&
-        (!affected.hasAny(['availability']) || !('availability' in data) || data.availability == null || data.availability in ['Immediately', '15 days', '30 days', '60+ days']);
     }
 
     function isValidSavedFilter(data) {
@@ -254,56 +242,208 @@ service cloud.firestore {
         isOptionalString(data, 'createdBy', 200);
     }
 
-    // Team candidates
+    function isValidTeamBranding(data) {
+      return data.keys().hasAll(['company_name', 'updatedAt']) &&
+        data.keys().hasOnly(['company_name', 'tagline', 'logo_data_url', 'updatedAt', 'updatedBy']) &&
+        data.company_name is string && data.company_name.size() > 0 && data.company_name.size() <= 200 &&
+        data.updatedAt is string && data.updatedAt.size() <= 100 &&
+        isOptionalString(data, 'tagline', 200) &&
+        isOptionalString(data, 'logo_data_url', 250000) &&
+        isOptionalString(data, 'updatedBy', 200);
+    }
+
+    // Minimal per-user team pointer: stores ONLY { teamId, role }. Never listable.
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        isValidUserRecord(request.resource.data) &&
+        exists(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/members/$(request.auth.uid)).data.role == request.resource.data.role;
+      allow update: if isValidId(userId) &&
+        isValidUserRecord(request.resource.data) && (
+          (
+            isOwner(userId) &&
+            exists(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/members/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/teams/$(request.resource.data.teamId)/members/$(request.auth.uid)).data.role == request.resource.data.role
+          ) ||
+          (
+            ('teamId' in resource.data) &&
+            isTeamAdmin(resource.data.teamId) &&
+            request.resource.data.teamId == resource.data.teamId
+          )
+        );
+      allow delete: if isValidId(userId) && (
+        isOwner(userId) ||
+        (('teamId' in resource.data) && isTeamAdmin(resource.data.teamId))
+      );
+    }
+
+    // Exact-email invite lookup pointer (single-doc get only for matching email, NEVER listable)
+    match /pending_invites/{inviteEmail} {
+      allow get: if isSignedIn() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == inviteEmail;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidPendingInvite(request.resource.data, inviteEmail) &&
+        isTeamAdmin(request.resource.data.teamId);
+      allow delete: if isSignedIn() && (
+        (request.auth.token.email != null && request.auth.token.email.lower() == inviteEmail) ||
+        isTeamAdmin(resource.data.teamId)
+      );
+    }
+
+    // Team root document — anchors ownership so attackers cannot create memberships in existing teams
+    match /teams/{teamId} {
+      allow get: if isTeamMember(teamId) ||
+        (isSignedIn() && (
+          (resource != null && resource.data.ownerUid == request.auth.uid) ||
+          teamId == 'team-' + request.auth.uid
+        ));
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(teamId) && teamId != 'default-team' &&
+        isValidTeamRoot(request.resource.data, teamId) &&
+        request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isTeamAdmin(teamId) &&
+        isValidTeamRoot(request.resource.data, teamId) &&
+        request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+    }
+
+    // Team members — strictly readable by members of that team only; managed by Admins only
+    match /teams/{teamId}/members/{userId} {
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create: if isSignedIn() && isValidId(teamId) && isValidId(userId) &&
+        teamId != 'default-team' &&
+        isValidTeamMember(request.resource.data, userId) && (
+          isTeamAdmin(teamId) ||
+          (
+            isOwner(userId) &&
+            request.resource.data.role == 'admin' &&
+            exists(/databases/$(database)/documents/teams/$(teamId)) &&
+            get(/databases/$(database)/documents/teams/$(teamId)).data.ownerUid == request.auth.uid
+          ) ||
+          (
+            isOwner(userId) &&
+            ('inviteId' in request.resource.data) &&
+            isValidId(request.resource.data.inviteId) &&
+            request.auth.token.email != null &&
+            exists(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteId)) &&
+            get(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteId)).data.status == 'pending' &&
+            get(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteId)).data.email.lower() == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/teams/$(teamId)/invites/$(request.resource.data.inviteId)).data.role == request.resource.data.role
+          )
+        );
+      allow update: if isTeamAdmin(teamId) && isValidId(userId) &&
+        isValidTeamMemberUpdate(request.resource.data, resource.data);
+      allow delete: if (isTeamAdmin(teamId) && isValidId(userId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+    }
+
+    // Team invites — listable only by members of that team; managed only by Admins;
+    // invited user may get & accept their own exact pending invite document.
+    match /teams/{teamId}/invites/{inviteId} {
+      allow get: if isTeamMember(teamId) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner()) ||
+        (
+          isSignedIn() &&
+          teamId != 'default-team' &&
+          request.auth.token.email != null &&
+          resource.data.status == 'pending' &&
+          resource.data.email.lower() == request.auth.token.email.lower()
+        );
+      allow list: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create: if isTeamAdmin(teamId) && isValidId(inviteId) &&
+        isValidTeamInvite(request.resource.data, teamId);
+      allow update: if isValidId(inviteId) && (
+        (isTeamAdmin(teamId) && isValidTeamInvite(request.resource.data, teamId)) ||
+        (
+          isSignedIn() &&
+          teamId != 'default-team' &&
+          request.auth.token.email != null &&
+          resource.data.status == 'pending' &&
+          resource.data.email.lower() == request.auth.token.email.lower() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          request.resource.data.status == 'accepted'
+        )
+      );
+      allow delete: if (isTeamAdmin(teamId) && isValidId(inviteId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+    }
+
+    // Team candidates — isolated strictly to team members; only Admins can delete
     match /teams/{teamId}/candidates/{candidateId} {
-      allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create: if isSignedIn() && isValidId(teamId) && isValidId(candidateId) &&
-        request.resource.data.keys().hasAll(['id']) &&
-        isValidId(request.resource.data.id) &&
-        isValidCandidate(request.resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow update: if isSignedIn() && isValidId(teamId) && isValidId(candidateId) &&
-        isValidCandidateUpdate(request.resource.data, resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(candidateId);
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create: if isTeamMember(teamId) && isValidId(candidateId) &&
+        request.resource.data.get('id', null) == candidateId &&
+        isValidCandidate(request.resource.data);
+      allow update: if isTeamMember(teamId) && isValidId(candidateId) &&
+        isValidCandidateUpdate(request.resource.data, resource.data);
+      allow delete: if (isTeamAdmin(teamId) && isValidId(candidateId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
     }
 
-    // Team clients
+    // Team clients — isolated strictly to team members; only Admins can delete
     match /teams/{teamId}/clients/{clientId} {
-      allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create, update: if isSignedIn() && isValidId(teamId) && isValidId(clientId) &&
-        isValidClient(request.resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(clientId);
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create, update: if isTeamMember(teamId) && isValidId(clientId) &&
+        isValidClient(request.resource.data);
+      allow delete: if (isTeamAdmin(teamId) && isValidId(clientId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
     }
 
-    // Team job openings
+    // Team job openings — isolated strictly to team members; only Admins can delete
     match /teams/{teamId}/openings/{openingId} {
-      allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create, update: if isSignedIn() && isValidId(teamId) && isValidId(openingId) &&
-        isValidOpening(request.resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(openingId);
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create, update: if isTeamMember(teamId) && isValidId(openingId) &&
+        isValidOpening(request.resource.data);
+      allow delete: if (isTeamAdmin(teamId) && isValidId(openingId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
     }
 
-    // Team pipeline entries
+    // Team jobs — isolated strictly to team members; only Admins can delete
+    match /teams/{teamId}/jobs/{jobId} {
+      allow read: if isTeamMember(teamId);
+      allow create, update: if isTeamMember(teamId) && isValidId(jobId) &&
+        isValidOpening(request.resource.data);
+      allow delete: if isTeamAdmin(teamId) && isValidId(jobId);
+    }
+
+    // Team tags — isolated strictly to team members; only Admins can delete
+    match /teams/{teamId}/tags/{tagId} {
+      allow read: if isTeamMember(teamId);
+      allow create, update: if isTeamMember(teamId) && isValidId(tagId) &&
+        isValidTeamTag(request.resource.data);
+      allow delete: if isTeamAdmin(teamId) && isValidId(tagId);
+    }
+
+    // Team pipeline entries — isolated strictly to team members
     match /teams/{teamId}/pipeline/{entryId} {
-      allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create, update: if isSignedIn() && isValidId(teamId) && isValidId(entryId) &&
-        isValidPipelineEntry(request.resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow delete: if isSignedIn() && isValidId(teamId) && isValidId(entryId) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create, update: if isTeamMember(teamId) && isValidId(entryId) &&
+        isValidPipelineEntry(request.resource.data);
+      allow delete: if (isTeamMember(teamId) && isValidId(entryId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
     }
 
-    // Team saved filters
+    // Team saved filters — isolated strictly to team members
     match /teams/{teamId}/saved_filters/{filterId} {
-      allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create, update: if isSignedIn() && isValidId(teamId) && isValidId(filterId) &&
-        isValidSavedFilter(request.resource.data) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
-      allow delete: if isSignedIn() && isValidId(teamId) && isValidId(filterId) &&
-        (isTeamMember(teamId) || isBootstrappedAdmin());
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create, update: if isTeamMember(teamId) && isValidId(filterId) &&
+        isValidSavedFilter(request.resource.data);
+      allow delete: if (isTeamMember(teamId) && isValidId(filterId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+    }
+
+    // Team settings (e.g. company branding) — isolated strictly to team members
+    match /teams/{teamId}/settings/{settingId} {
+      allow read: if isTeamMember(teamId) || (teamId == 'default-team' && isLegacyDefaultTeamOwner());
+      allow create, update: if isTeamMember(teamId) && isValidId(settingId) &&
+        settingId == 'branding' &&
+        isValidTeamBranding(request.resource.data);
+      allow delete: if (isTeamAdmin(teamId) && isValidId(settingId)) ||
+        (teamId == 'default-team' && isLegacyDefaultTeamOwner());
     }
   }
 }

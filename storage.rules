@@ -1,8 +1,40 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    match /users/{userId}/resumes/{allPaths=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    // Deny all storage access by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isValidTeamId(teamId) {
+      return teamId is string &&
+        teamId.size() > 0 &&
+        teamId.size() <= 128 &&
+        teamId != 'default-team' &&
+        teamId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isTeamMember(teamId) {
+      return request.auth != null &&
+        isValidTeamId(teamId) &&
+        firestore.exists(
+          /databases/ai-studio-intakex-d1a71fd1-5d7b-44e3-b009-d7997f8d9599/documents/teams/$(teamId)/members/$(request.auth.uid)
+        );
+    }
+
+    function isTeamAdmin(teamId) {
+      return isTeamMember(teamId) &&
+        firestore.get(
+          /databases/ai-studio-intakex-d1a71fd1-5d7b-44e3-b009-d7997f8d9599/documents/teams/$(teamId)/members/$(request.auth.uid)
+        ).data.role == 'admin';
+    }
+
+    // Team-isolated resumes: accessible only to members of that team
+    match /teams/{teamId}/resumes/{allPaths=**} {
+      allow read: if isTeamMember(teamId);
+      allow create, update: if isTeamMember(teamId) &&
+        request.resource.size <= 15 * 1024 * 1024;
+      allow delete: if isTeamAdmin(teamId);
     }
   }
 }
