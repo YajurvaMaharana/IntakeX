@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import type {
   Candidate,
+  CandidateAvailability,
   JobOpening,
   Client,
   PipelineEntry,
@@ -38,6 +39,7 @@ import type {
   ActivityType,
   FollowUpReminder
 } from '../App';
+import { getEffectiveAvailability } from '../App';
 
 export function getLocalDateString(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -258,6 +260,12 @@ export default function CandidateProfileModal({
       { status: newStatus },
       `Status updated to ${newStatus}`
     );
+  };
+
+  const handleAvailabilityChange = async (value: string) => {
+    const nextVal = (value || null) as CandidateAvailability | null;
+    await onUpdate({ ...candidate, availability: nextVal }, true);
+    showToast(nextVal ? `Availability set to ${nextVal}` : 'Availability cleared');
   };
 
   const handleAddTag = async (tagValue?: string) => {
@@ -849,24 +857,43 @@ Summary: ${candidate.summary || 'N/A'}
                 </form>
               </div>
 
-              {/* Status & Quick Outreach Row */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center space-x-3">
-                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                    Candidate Status:
-                  </span>
-                  <select
-                    value={candidate.status || 'New'}
-                    onChange={(e) => handleStatusChange(e.target.value)}
-                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
-                  >
-                    <option value="New">New</option>
-                    <option value="Shortlisted">Shortlisted</option>
-                    <option value="Interviewing">Interviewing</option>
-                    <option value="Offered">Offered</option>
-                    <option value="Hired">Hired</option>
-                    <option value="Rejected">Rejected</option>
-                  </select>
+              {/* Status, Availability & Quick Outreach Row */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center space-x-2">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      Status:
+                    </span>
+                    <select
+                      value={candidate.status || 'New'}
+                      onChange={(e) => handleStatusChange(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="New">New</option>
+                      <option value="Shortlisted">Shortlisted</option>
+                      <option value="Interviewing">Interviewing</option>
+                      <option value="Offered">Offered</option>
+                      <option value="Hired">Hired</option>
+                      <option value="Rejected">Rejected</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      Availability:
+                    </span>
+                    <select
+                      value={candidate.availability || getEffectiveAvailability(candidate) || ''}
+                      onChange={(e) => handleAvailabilityChange(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="">Not specified</option>
+                      <option value="Immediately">Immediately</option>
+                      <option value="15 days">15 days</option>
+                      <option value="30 days">30 days</option>
+                      <option value="60+ days">60+ days</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div className="flex items-center space-x-2">

@@ -4,6 +4,7 @@ import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, si
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 'firebase/firestore';
 import PipelineView from './components/PipelineView';
 import CandidateProfileModal, { getLocalDateString } from './components/CandidateProfileModal';
+import WeeklyCandidatesChart from './components/WeeklyCandidatesChart';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -62,7 +63,8 @@ import {
   ArrowRight,
   PhoneCall,
   CalendarClock,
-  Bell
+  Bell,
+  Bookmark
 } from 'lucide-react';
 
 export interface Candidate {
@@ -101,6 +103,45 @@ export interface Candidate {
   activity_log?: ActivityLogItem[];
   follow_up?: FollowUpReminder | null;
   last_contacted_at?: string | null;
+  availability?: CandidateAvailability | null;
+}
+
+export type CandidateAvailability = 'Immediately' | '15 days' | '30 days' | '60+ days';
+
+export function getEffectiveAvailability(c: Pick<Candidate, 'availability' | 'notice_period'>): CandidateAvailability | null {
+  if (c.availability) return c.availability;
+  const raw = (c.notice_period || '').toString().toLowerCase().trim();
+  if (!raw) return null;
+  if (raw.includes('immed') || raw === '0' || raw === '0 days' || raw.includes('now')) return 'Immediately';
+  if (raw.includes('15') || raw.includes('2 week')) return '15 days';
+  if (raw.includes('30') || raw.includes('1 month') || raw.includes('one month')) return '30 days';
+  if (raw.includes('60') || raw.includes('90') || raw.includes('2 month') || raw.includes('3 month')) return '60+ days';
+  const numMatch = raw.match(/\d+/);
+  if (numMatch) {
+    const days = parseInt(numMatch[0], 10);
+    if (days <= 3) return 'Immediately';
+    if (days <= 15) return '15 days';
+    if (days <= 30) return '30 days';
+    return '60+ days';
+  }
+  return null;
+}
+
+export interface SavedFilter {
+  id: string;
+  name: string;
+  searchQuery?: string;
+  department?: string;
+  seniority?: string;
+  status?: string;
+  tag?: string;
+  availability?: string;
+  city?: string;
+  minExperience?: number | null;
+  maxExperience?: number | null;
+  keywords?: string[];
+  createdBy?: string;
+  createdAt: string;
 }
 
 export type ActivityType = 'note' | 'call' | 'whatsapp' | 'email' | 'status' | 'followup';
@@ -225,6 +266,7 @@ export default function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [openings, setOpenings] = useState<JobOpening[]>([]);
   const [pipelineEntries, setPipelineEntries] = useState<PipelineEntry[]>([]);
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>([]);
   const [selectedPipelineOpeningId, setSelectedPipelineOpeningId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
@@ -257,6 +299,7 @@ export default function App() {
       setClients([]);
       setOpenings([]);
       setPipelineEntries([]);
+      setSavedFilters([]);
       setUserRole('admin');
       setTeamMembers([]);
       setInvites([]);
@@ -450,11 +493,24 @@ export default function App() {
       logFirestoreError(err, OperationType.LIST, 'teams/default-team/pipeline');
     });
 
+    const savedFiltersColRef = collection(db, 'teams', 'default-team', 'saved_filters');
+    const unsubscribeSavedFilters = onSnapshot(savedFiltersColRef, (snapshot) => {
+      const loaded: SavedFilter[] = [];
+      snapshot.forEach(docSnap => {
+        loaded.push({ id: docSnap.id, ...docSnap.data() } as SavedFilter);
+      });
+      loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      setSavedFilters(loaded);
+    }, (err) => {
+      logFirestoreError(err, OperationType.LIST, 'teams/default-team/saved_filters');
+    });
+
     return () => {
       unsubscribeCandidates();
       unsubscribeClients();
       unsubscribeOpenings();
       unsubscribePipeline();
+      unsubscribeSavedFilters();
     };
   }, [firebaseUser, teamReady]);
 
@@ -685,6 +741,45 @@ export default function App() {
     } catch (err) {
       logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${cand.id}`);
       showToast('Error completing follow-up.');
+    }
+  };
+
+  const handleSaveFilter = async (filterData: Omit<SavedFilter, 'id' | 'createdAt' | 'createdBy'>) => {
+    const cleanName = filterData.name.trim().slice(0, 120);
+    if (!cleanName) return;
+    const id = `filter-${Date.now()}`;
+    const payload: SavedFilter = {
+      id,
+      name: cleanName,
+      searchQuery: filterData.searchQuery || '',
+      department: filterData.department || 'all',
+      seniority: filterData.seniority || 'all',
+      status: filterData.status || 'all',
+      tag: filterData.tag || 'all',
+      availability: filterData.availability || 'all',
+      city: filterData.city || '',
+      minExperience: filterData.minExperience ?? null,
+      maxExperience: filterData.maxExperience ?? null,
+      keywords: (filterData.keywords || []).slice(0, 30),
+      createdBy: currentUserName,
+      createdAt: new Date().toISOString()
+    };
+    try {
+      await setDoc(doc(db, 'teams', 'default-team', 'saved_filters', id), payload);
+      showToast(`Saved filter "${cleanName}"`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.CREATE, `teams/default-team/saved_filters/${id}`);
+      showToast('Error saving filter.');
+    }
+  };
+
+  const handleDeleteSavedFilter = async (filterId: string) => {
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'saved_filters', filterId));
+      showToast('Removed saved filter.');
+    } catch (err) {
+      logFirestoreError(err, OperationType.DELETE, `teams/default-team/saved_filters/${filterId}`);
+      showToast('Error deleting saved filter.');
     }
   };
 
@@ -1333,6 +1428,8 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardView
               candidates={candidates}
+              openings={openings}
+              pipelineEntries={pipelineEntries}
               onNavigateFilter={handleNavigateWithFilter}
               onViewCandidate={(c) => setSelectedCandidate(c)}
               onNavigateTab={(tab) => setActiveTab(tab)}
@@ -1364,7 +1461,19 @@ export default function App() {
             <MatchJobView candidates={candidates} onViewCandidate={(c) => setSelectedCandidate(c)} />
           )}
           {activeTab === 'all' && (
-            <AllCandidatesView candidates={candidates} initialFilters={initialFilters} onDelete={handleDeleteCandidate} onView={(c) => setSelectedCandidate(c)} onNavigateAdd={() => setActiveTab('add')} userRole={userRole} currentUserName={currentUserName} showToast={showToast} />
+            <AllCandidatesView
+              candidates={candidates}
+              initialFilters={initialFilters}
+              savedFilters={savedFilters}
+              onSaveFilter={handleSaveFilter}
+              onDeleteSavedFilter={handleDeleteSavedFilter}
+              onDelete={handleDeleteCandidate}
+              onView={(c) => setSelectedCandidate(c)}
+              onNavigateAdd={() => setActiveTab('add')}
+              userRole={userRole}
+              currentUserName={currentUserName}
+              showToast={showToast}
+            />
           )}
           {activeTab === 'clients' && (
             <ClientsView clients={clients} openings={openings} candidates={candidates} pipelineEntries={pipelineEntries} onAddClient={handleAddClient} onDeleteClient={handleDeleteClient} userRole={userRole} showToast={showToast} />
@@ -1451,6 +1560,8 @@ function SidebarButton({ active, onClick, icon, label, badge }: { active: boolea
 
 function DashboardView({
   candidates,
+  openings,
+  pipelineEntries,
   onNavigateFilter,
   onViewCandidate,
   onNavigateTab,
@@ -1458,6 +1569,8 @@ function DashboardView({
   onCompleteFollowUp
 }: {
   candidates: Candidate[];
+  openings: JobOpening[];
+  pipelineEntries: PipelineEntry[];
   onNavigateFilter: (f: any) => void;
   onViewCandidate: (c: Candidate) => void;
   onNavigateTab: (tab: any) => void;
@@ -1468,6 +1581,41 @@ function DashboardView({
   const newCount = candidates.filter(c => c.status === 'New').length;
   const interviewingCount = candidates.filter(c => c.status === 'Interviewing' || c.status === 'Shortlisted').length;
   const offeredCount = candidates.filter(c => c.status === 'Offered' || c.status === 'Hired').length;
+
+  // Placements this month (Pipeline 'Placed' entries updated this month + Hired candidates this month, deduped)
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth();
+  const isThisMonth = (dateStr?: string | null) => {
+    if (!dateStr) return false;
+    const d = new Date(dateStr);
+    return !Number.isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === currentMonth;
+  };
+  const placedCandidateIdsThisMonth = new Set<string>();
+  pipelineEntries.forEach((entry) => {
+    if (entry.stage === 'Placed' && isThisMonth(entry.updatedAt)) {
+      placedCandidateIdsThisMonth.add(entry.candidateId);
+    }
+  });
+  candidates.forEach((c) => {
+    if (c.status === 'Hired') {
+      const hiredInLog = (c.activity_log || []).some(
+        (a) => a.type === 'status' && /hired|placed/i.test(a.title) && isThisMonth(a.date)
+      );
+      const hiredInStage = (c.stage_history || []).some(
+        (s) => s.toStage === 'Placed' && isThisMonth(s.date)
+      );
+      if (hiredInLog || hiredInStage || isThisMonth(c.parsed_at)) {
+        placedCandidateIdsThisMonth.add(c.id);
+      }
+    }
+  });
+  const placementsThisMonth = placedCandidateIdsThisMonth.size;
+
+  // Open vacancies across active ('Open') job openings
+  const openJobOpenings = openings.filter(o => o.status === 'Open');
+  const openVacanciesCount = openJobOpenings.reduce((sum, o) => sum + (Number(o.vacancies) || 0), 0);
+  const currentMonthLabel = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 
   const todayStr = getLocalDateString();
   const todaysFollowUps = candidates.filter(c => c.follow_up?.date === todayStr);
@@ -1485,7 +1633,7 @@ function DashboardView({
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div onClick={() => onNavigateTab('all')} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs hover:border-blue-500 transition-all cursor-pointer">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Vault</span>
@@ -1496,6 +1644,34 @@ function DashboardView({
           <div className="mt-3 flex items-baseline justify-between">
             <h3 className="text-3xl font-extrabold text-slate-950 dark:text-white">{total}</h3>
             <span className="text-xs text-blue-600 dark:text-blue-400 font-semibold flex items-center">View all <ChevronRight className="w-3.5 h-3.5 ml-0.5" /></span>
+          </div>
+        </div>
+
+        <div onClick={() => onNavigateTab('pipeline')} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 shadow-xs hover:border-emerald-500 transition-all cursor-pointer">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Placements This Month</span>
+            <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
+              <Award className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="mt-3 flex items-baseline justify-between">
+            <h3 className="text-3xl font-extrabold text-slate-950 dark:text-white">{placementsThisMonth}</h3>
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center">{currentMonthLabel} <ChevronRight className="w-3.5 h-3.5 ml-0.5" /></span>
+          </div>
+        </div>
+
+        <div onClick={() => onNavigateTab('openings')} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 shadow-xs hover:border-indigo-500 transition-all cursor-pointer">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Open Vacancies</span>
+            <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400">
+              <Briefcase className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="mt-3 flex items-baseline justify-between">
+            <h3 className="text-3xl font-extrabold text-slate-950 dark:text-white">{openVacanciesCount}</h3>
+            <span className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold flex items-center">
+              {openJobOpenings.length} open {openJobOpenings.length === 1 ? 'role' : 'roles'} <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+            </span>
           </div>
         </div>
 
@@ -1538,6 +1714,9 @@ function DashboardView({
           </div>
         </div>
       </div>
+
+      {/* Candidates Added per Week Line Chart */}
+      <WeeklyCandidatesChart candidates={candidates} />
 
       {/* Follow-up Reminders Row: Today's Follow-ups & Overdue */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1780,6 +1959,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
     country: 'India',
     expected_salary: '',
     notice_period: '30 Days',
+    availability: '30 days' as CandidateAvailability,
     summary: ''
   });
 
@@ -1859,6 +2039,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
         university: data.university || null,
         languages: Array.isArray(data.languages) ? data.languages : [],
         notice_period: data.notice_period || null,
+        availability: data.availability || getEffectiveAvailability({ availability: null, notice_period: data.notice_period || null }),
         expected_salary: data.expected_salary || null,
         summary: data.summary || null,
         confidence: typeof data.confidence === 'number' ? data.confidence : 85,
@@ -1908,6 +2089,7 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
       university: null,
       languages: [],
       notice_period: manualForm.notice_period || null,
+      availability: manualForm.availability,
       expected_salary: manualForm.expected_salary || null,
       summary: manualForm.summary || null,
       confidence: 90,
@@ -2127,6 +2309,31 @@ function AddCandidateView({ onCandidateAdded }: { onCandidateAdded: (c: Candidat
                   value={manualForm.current_employer}
                   onChange={(e) => setManualForm({ ...manualForm, current_employer: e.target.value })}
                   placeholder="Infosys / TCS / Wipro"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Availability</label>
+                <select
+                  value={manualForm.availability}
+                  onChange={(e) => setManualForm({ ...manualForm, availability: e.target.value as CandidateAvailability })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="Immediately">Immediately</option>
+                  <option value="15 days">15 days</option>
+                  <option value="30 days">30 days</option>
+                  <option value="60+ days">60+ days</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">City</label>
+                <input
+                  type="text"
+                  value={manualForm.city}
+                  onChange={(e) => setManualForm({ ...manualForm, city: e.target.value })}
+                  placeholder="Mumbai / Bengaluru / Pune"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
@@ -2467,12 +2674,51 @@ function MatchJobView({ candidates, onViewCandidate }: { candidates: Candidate[]
   );
 }
 
-function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNavigateAdd, userRole, currentUserName, showToast }: { candidates: Candidate[]; initialFilters: any; onDelete: (id: string) => void; onView: (c: Candidate) => void; onNavigateAdd: () => void; userRole: string; currentUserName: string; showToast: (msg: string) => void }) {
+function AllCandidatesView({
+  candidates,
+  initialFilters,
+  savedFilters,
+  onSaveFilter,
+  onDeleteSavedFilter,
+  onDelete,
+  onView,
+  onNavigateAdd,
+  userRole,
+  currentUserName,
+  showToast
+}: {
+  candidates: Candidate[];
+  initialFilters: any;
+  savedFilters: SavedFilter[];
+  onSaveFilter: (filter: Omit<SavedFilter, 'id' | 'createdAt' | 'createdBy'>) => Promise<void> | void;
+  onDeleteSavedFilter: (id: string) => Promise<void> | void;
+  onDelete: (id: string) => void;
+  onView: (c: Candidate) => void;
+  onNavigateAdd: () => void;
+  userRole: string;
+  currentUserName: string;
+  showToast: (msg: string) => void;
+}) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDept, setSelectedDept] = useState(initialFilters.dept || 'all');
   const [selectedSeniority, setSelectedSeniority] = useState(initialFilters.seniority || 'all');
   const [selectedStatus, setSelectedStatus] = useState(initialFilters.status || 'all');
   const [selectedTag, setSelectedTag] = useState('all');
+  const [selectedAvailability, setSelectedAvailability] = useState('all');
+  const [cityFilter, setCityFilter] = useState(initialFilters.city || '');
+  const [minExpFilter, setMinExpFilter] = useState<string>('');
+  const [maxExpFilter, setMaxExpFilter] = useState<string>('');
+  const [aiKeywords, setAiKeywords] = useState<string[]>([]);
+
+  // Natural-language AI Search state
+  const [nlQuery, setNlQuery] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlExplanation, setNlExplanation] = useState<string | null>(null);
+
+  // Saved filters UI state
+  const [activeSavedFilterId, setActiveSavedFilterId] = useState<string | null>(null);
+  const [showSaveFilterForm, setShowSaveFilterForm] = useState(false);
+  const [saveFilterName, setSaveFilterName] = useState('');
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkStatusModal, setBulkStatusModal] = useState(false);
@@ -2484,24 +2730,184 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
     if (initialFilters.dept) setSelectedDept(initialFilters.dept);
     if (initialFilters.status) setSelectedStatus(initialFilters.status);
     if (initialFilters.seniority) setSelectedSeniority(initialFilters.seniority);
+    if (initialFilters.city) setCityFilter(initialFilters.city);
   }, [initialFilters]);
 
+  const allTags = Array.from(new Set(candidates.flatMap(c => c.tags || [])));
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+    selectedDept !== 'all' ||
+    selectedSeniority !== 'all' ||
+    selectedStatus !== 'all' ||
+    selectedTag !== 'all' ||
+    selectedAvailability !== 'all' ||
+    cityFilter.trim() ||
+    minExpFilter !== '' ||
+    maxExpFilter !== '' ||
+    aiKeywords.length > 0
+  );
+
+  const handleClearAllFilters = () => {
+    setSearchQuery('');
+    setSelectedDept('all');
+    setSelectedSeniority('all');
+    setSelectedStatus('all');
+    setSelectedTag('all');
+    setSelectedAvailability('all');
+    setCityFilter('');
+    setMinExpFilter('');
+    setMaxExpFilter('');
+    setAiKeywords([]);
+    setNlQuery('');
+    setNlExplanation(null);
+    setActiveSavedFilterId(null);
+  };
+
+  const handleApplySavedFilter = (sf: SavedFilter) => {
+    setSearchQuery(sf.searchQuery || '');
+    setSelectedDept(sf.department || 'all');
+    setSelectedSeniority(sf.seniority || 'all');
+    setSelectedStatus(sf.status || 'all');
+    setSelectedTag(sf.tag || 'all');
+    setSelectedAvailability(sf.availability || 'all');
+    setCityFilter(sf.city || '');
+    setMinExpFilter(sf.minExperience !== null && sf.minExperience !== undefined ? String(sf.minExperience) : '');
+    setMaxExpFilter(sf.maxExperience !== null && sf.maxExperience !== undefined ? String(sf.maxExperience) : '');
+    setAiKeywords(sf.keywords || []);
+    setNlExplanation(null);
+    setActiveSavedFilterId(sf.id);
+    showToast(`Applied saved filter "${sf.name}"`);
+  };
+
+  const handleSubmitSaveFilter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!saveFilterName.trim()) return;
+    await onSaveFilter({
+      name: saveFilterName.trim(),
+      searchQuery: searchQuery.trim(),
+      department: selectedDept,
+      seniority: selectedSeniority,
+      status: selectedStatus,
+      tag: selectedTag,
+      availability: selectedAvailability,
+      city: cityFilter.trim(),
+      minExperience: minExpFilter !== '' ? Number(minExpFilter) : null,
+      maxExperience: maxExpFilter !== '' ? Number(maxExpFilter) : null,
+      keywords: aiKeywords
+    });
+    setSaveFilterName('');
+    setShowSaveFilterForm(false);
+  };
+
+  const handleNaturalLanguageSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nlQuery.trim()) return;
+    setNlLoading(true);
+    setActiveSavedFilterId(null);
+    try {
+      const res = await fetch('/api/nl-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: nlQuery.trim(), availableTags: allTags })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Natural-language search failed');
+      }
+      setSearchQuery('');
+      setSelectedDept(data.department || 'all');
+      setSelectedSeniority(data.seniority || 'all');
+      setSelectedStatus(data.status || 'all');
+      setSelectedTag(data.tag || 'all');
+      setSelectedAvailability(data.availability || 'all');
+      setCityFilter(data.city || '');
+      setMinExpFilter(data.min_experience !== null && data.min_experience !== undefined ? String(data.min_experience) : '');
+      setMaxExpFilter(data.max_experience !== null && data.max_experience !== undefined ? String(data.max_experience) : '');
+      setAiKeywords(Array.isArray(data.keywords) ? data.keywords.filter(Boolean) : []);
+      setNlExplanation(data.explanation || `Applied AI filters for "${nlQuery.trim()}"`);
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Error running AI search.');
+    } finally {
+      setNlLoading(false);
+    }
+  };
+
   const filtered = candidates.filter(c => {
-    const q = searchQuery.toLowerCase();
-    const matchSearch = !q || [
-      c.full_name, c.email, c.phone, c.job_title, c.current_employer, c.city, c.state,
-      ...(c.skills || []), ...(c.tools || [])
-    ].some(field => field && field.toLowerCase().includes(q));
+    const searchableCorpus = [
+      c.full_name,
+      c.email,
+      c.phone,
+      c.job_title,
+      c.department,
+      c.current_employer,
+      c.city,
+      c.state,
+      c.summary,
+      ...(c.skills || []),
+      ...(c.tools || []),
+      ...(c.certifications || []),
+      ...(c.tags || [])
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+
+    const q = searchQuery.trim().toLowerCase();
+    const matchSearch = !q || searchableCorpus.includes(q);
+
+    const matchAiKeywords =
+      aiKeywords.length === 0 ||
+      aiKeywords.every(kw => {
+        const cleanKw = kw.trim().toLowerCase();
+        if (!cleanKw) return true;
+        if (searchableCorpus.includes(cleanKw)) return true;
+        // Also match if every word in a multi-word keyword phrase appears in the candidate's profile
+        const tokens = cleanKw.split(/\s+/).filter(t => t.length > 1);
+        return tokens.length > 1 && tokens.every(t => searchableCorpus.includes(t));
+      });
 
     const matchDept = selectedDept === 'all' || c.department === selectedDept;
     const matchSeniority = selectedSeniority === 'all' || c.seniority === selectedSeniority;
     const matchStatus = selectedStatus === 'all' || c.status === selectedStatus;
     const matchTag = selectedTag === 'all' || (c.tags && c.tags.includes(selectedTag));
 
-    return matchSearch && matchDept && matchSeniority && matchStatus && matchTag;
-  });
+    const effectiveAvail = getEffectiveAvailability(c);
+    const matchAvailability = selectedAvailability === 'all' || effectiveAvail === selectedAvailability;
 
-  const allTags = Array.from(new Set(candidates.flatMap(c => c.tags || [])));
+    const cleanCity = cityFilter.trim().toLowerCase();
+    const matchCity =
+      !cleanCity ||
+      [c.city, c.state].some(loc => {
+        if (!loc) return false;
+        const lower = loc.toLowerCase();
+        if (lower.includes(cleanCity)) return true;
+        if ((cleanCity === 'bangalore' && lower.includes('bengaluru')) || (cleanCity === 'bengaluru' && lower.includes('bangalore'))) {
+          return true;
+        }
+        return false;
+      });
+
+    const minExpNum = minExpFilter !== '' ? Number(minExpFilter) : null;
+    const maxExpNum = maxExpFilter !== '' ? Number(maxExpFilter) : null;
+    const expVal = c.total_experience_years;
+    const matchMinExp = minExpNum === null || (expVal !== null && expVal !== undefined && expVal >= minExpNum);
+    const matchMaxExp = maxExpNum === null || (expVal !== null && expVal !== undefined && expVal <= maxExpNum);
+
+    return (
+      matchSearch &&
+      matchAiKeywords &&
+      matchDept &&
+      matchSeniority &&
+      matchStatus &&
+      matchTag &&
+      matchAvailability &&
+      matchCity &&
+      matchMinExp &&
+      matchMaxExp
+    );
+  });
 
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
@@ -2610,22 +3016,84 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
       </div>
 
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        {/* Gemini Natural-Language Search Bar */}
+        <form onSubmit={handleNaturalLanguageSearch} className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <Sparkles className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-blue-600 dark:text-blue-400" />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by name, email, phone, skill, tool, company..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              value={nlQuery}
+              onChange={(e) => setNlQuery(e.target.value)}
+              placeholder='Natural-language AI search: e.g. "accounts executive in Mumbai with Tally and 3+ years"'
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+          </div>
+          <button
+            type="submit"
+            disabled={nlLoading || !nlQuery.trim()}
+            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-sm shadow-blue-500/20 disabled:opacity-50 flex items-center justify-center space-x-1.5 shrink-0 transition-all"
+          >
+            {nlLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>{nlLoading ? 'Filtering...' : 'AI Search'}</span>
+          </button>
+        </form>
+
+        {nlExplanation && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-xs text-blue-800 dark:text-blue-200">
+            <div className="flex items-center space-x-2">
+              <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="font-medium">{nlExplanation}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearAllFilters}
+              className="text-[11px] font-bold text-blue-700 dark:text-blue-300 hover:underline shrink-0"
+            >
+              Reset
+            </button>
+          </div>
+        )}
+
+        {/* Standard Search & Filter Controls */}
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+            <div className="relative flex-1">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => { setSearchQuery(e.target.value); setActiveSavedFilterId(null); }}
+                placeholder="Quick keyword search (name, email, phone, skill, tool, company)..."
+                className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={cityFilter}
+                onChange={(e) => { setCityFilter(e.target.value); setActiveSavedFilterId(null); }}
+                placeholder="City (e.g. Mumbai)"
+                className="w-36 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+
+              <input
+                type="number"
+                min="0"
+                max="50"
+                value={minExpFilter}
+                onChange={(e) => { setMinExpFilter(e.target.value); setActiveSavedFilterId(null); }}
+                placeholder="Min yrs"
+                className="w-24 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                title="Minimum experience in years"
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedDept}
-              onChange={(e) => setSelectedDept(e.target.value)}
+              onChange={(e) => { setSelectedDept(e.target.value); setActiveSavedFilterId(null); }}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none"
             >
               <option value="all">All Departments</option>
@@ -2644,7 +3112,7 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
 
             <select
               value={selectedSeniority}
-              onChange={(e) => setSelectedSeniority(e.target.value)}
+              onChange={(e) => { setSelectedSeniority(e.target.value); setActiveSavedFilterId(null); }}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none"
             >
               <option value="all">All Seniority</option>
@@ -2657,8 +3125,20 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
             </select>
 
             <select
+              value={selectedAvailability}
+              onChange={(e) => { setSelectedAvailability(e.target.value); setActiveSavedFilterId(null); }}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none"
+            >
+              <option value="all">All Availability</option>
+              <option value="Immediately">Immediately</option>
+              <option value="15 days">15 days</option>
+              <option value="30 days">30 days</option>
+              <option value="60+ days">60+ days</option>
+            </select>
+
+            <select
               value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
+              onChange={(e) => { setSelectedStatus(e.target.value); setActiveSavedFilterId(null); }}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none"
             >
               <option value="all">All Statuses</option>
@@ -2672,7 +3152,7 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
 
             <select
               value={selectedTag}
-              onChange={(e) => setSelectedTag(e.target.value)}
+              onChange={(e) => { setSelectedTag(e.target.value); setActiveSavedFilterId(null); }}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none"
             >
               <option value="all">All Tags</option>
@@ -2683,6 +3163,139 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleClearAllFilters}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 flex items-center space-x-1"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {/* Active AI Keywords Chips */}
+          {(aiKeywords.length > 0 || maxExpFilter !== '') && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Active AI criteria:</span>
+              {aiKeywords.map((kw, idx) => (
+                <span
+                  key={`${kw}-${idx}`}
+                  className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 text-[11px] font-bold"
+                >
+                  <span>Keyword: {kw}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAiKeywords(aiKeywords.filter((_, i) => i !== idx))}
+                    className="hover:text-red-500"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+              {maxExpFilter !== '' && (
+                <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 text-[11px] font-bold">
+                  <span>Max Exp: {maxExpFilter} yrs</span>
+                  <button
+                    type="button"
+                    onClick={() => setMaxExpFilter('')}
+                    className="hover:text-red-500"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Saved Filters Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center space-x-1 mr-1">
+                <Bookmark className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Saved Filters:</span>
+              </span>
+              {savedFilters.length === 0 ? (
+                <span className="text-[11px] text-slate-400 italic">None saved yet</span>
+              ) : (
+                savedFilters.map((sf) => {
+                  const isActive = activeSavedFilterId === sf.id;
+                  return (
+                    <div
+                      key={sf.id}
+                      className={`inline-flex items-center rounded-lg border text-xs font-semibold transition-all ${
+                        isActive
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleApplySavedFilter(sf)}
+                        className="px-2.5 py-1 text-left"
+                      >
+                        {sf.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeSavedFilterId === sf.id) setActiveSavedFilterId(null);
+                          onDeleteSavedFilter(sf.id);
+                        }}
+                        className={`pr-2 pl-0.5 py-1 ${
+                          isActive ? 'text-blue-100 hover:text-white' : 'text-slate-400 hover:text-red-500'
+                        }`}
+                        title="Delete saved filter"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div>
+              {showSaveFilterForm ? (
+                <form onSubmit={handleSubmitSaveFilter} className="flex items-center space-x-1.5">
+                  <input
+                    type="text"
+                    value={saveFilterName}
+                    onChange={(e) => setSaveFilterName(e.target.value)}
+                    placeholder="Filter name (e.g. Mumbai Tally 3+)"
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-500 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none w-52"
+                    autoFocus
+                    required
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowSaveFilterForm(false); setSaveFilterName(''); }}
+                    className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowSaveFilterForm(true)}
+                  disabled={!hasActiveFilters}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-blue-500 text-xs font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 flex items-center space-x-1.5 transition-all"
+                  title={hasActiveFilters ? 'Save current filter combination' : 'Apply at least one filter to save'}
+                >
+                  <Plus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Save Current Filter</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2764,7 +3377,25 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
                     </td>
                     <td className="py-3.5 px-3">
                       <div className="font-medium text-slate-800 dark:text-slate-200">{c.total_experience_years !== null ? `${c.total_experience_years} yrs` : 'N/A'}</div>
-                      <div className="text-slate-500 dark:text-slate-400">{c.notice_period || 'Immediate'}</div>
+                      {(() => {
+                        const avail = getEffectiveAvailability(c);
+                        if (!avail) {
+                          return <div className="text-slate-500 dark:text-slate-400">{c.notice_period || 'Not specified'}</div>;
+                        }
+                        const badgeClass =
+                          avail === 'Immediately'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : avail === '15 days'
+                            ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                            : avail === '30 days'
+                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+                        return (
+                          <span className={`inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded font-bold ${badgeClass}`}>
+                            {avail}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-3.5 px-3 max-w-[180px]">
                       <div className="flex flex-wrap gap-1">

@@ -67,7 +67,8 @@
         "stage_history": { "type": "array" },
         "activity_log": { "type": "array" },
         "follow_up": { "type": "object" },
-        "last_contacted_at": { "type": "string", "maxLength": 100 }
+        "last_contacted_at": { "type": "string", "maxLength": 100 },
+        "availability": { "type": "string", "enum": ["Immediately", "15 days", "30 days", "60+ days"] }
       },
       "required": ["id"]
     },
@@ -125,6 +126,28 @@
         "notes": { "type": "string", "maxLength": 2000 }
       },
       "required": ["id", "openingId", "candidateId", "stage", "updatedAt"]
+    },
+    "SavedFilter": {
+      "title": "SavedFilter",
+      "description": "Named filter combination saved by a recruiter for one-click reuse",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "searchQuery": { "type": "string", "maxLength": 300 },
+        "department": { "type": "string", "maxLength": 100 },
+        "seniority": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "maxLength": 100 },
+        "tag": { "type": "string", "maxLength": 100 },
+        "availability": { "type": "string", "maxLength": 50 },
+        "city": { "type": "string", "maxLength": 100 },
+        "minExperience": { "type": "number" },
+        "maxExperience": { "type": "number" },
+        "keywords": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "name", "createdAt"]
     }
   },
   "firestore": {
@@ -155,6 +178,10 @@
     "/teams/{teamId}/pipeline/{entryId}": {
       "schema": { "$ref": "#/entities/PipelineEntry" },
       "description": "Kanban pipeline entries linking candidates to job openings and stages"
+    },
+    "/teams/{teamId}/saved_filters/{filterId}": {
+      "schema": { "$ref": "#/entities/SavedFilter" },
+      "description": "Team saved candidate search filter presets"
     }
   }
 }

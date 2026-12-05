@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -13,7 +13,16 @@ async function startServer() {
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   const apiKey = process.env.GEMINI_API_KEY;
-  const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+  const ai = apiKey
+    ? new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build'
+          }
+        }
+      })
+    : null;
 
   app.post('/api/parse-resume', async (req, res) => {
     try {
@@ -114,6 +123,7 @@ OUTPUT JSON SCHEMA:
               university: { type: 'STRING', nullable: true },
               languages: { type: 'ARRAY', items: { type: 'STRING' } },
               notice_period: { type: 'STRING', nullable: true },
+              availability: { type: 'STRING', enum: ["Immediately", "15 days", "30 days", "60+ days"], nullable: true },
               expected_salary: { type: 'STRING', nullable: true },
               summary: { type: 'STRING', nullable: true },
               confidence: { type: 'NUMBER' },
@@ -199,6 +209,90 @@ ${JSON.stringify(candidates.map((c: any) => ({
     } catch (err: any) {
       console.error('Error matching job:', err);
       return res.status(500).json({ error: err.message || 'Failed to match job description' });
+    }
+  });
+
+  app.post('/api/nl-search', async (req, res) => {
+    try {
+      const { query, availableTags } = req.body;
+      if (!query || typeof query !== 'string' || !query.trim()) {
+        return res.status(400).json({ error: 'Search query is required.' });
+      }
+
+      if (!ai) {
+        return res.status(500).json({ error: 'GEMINI_API_KEY is not configured on server.' });
+      }
+
+      const tagsList = Array.isArray(availableTags) ? availableTags.slice(0, 50).join(', ') : '';
+      const systemInstruction = `You translate natural-language recruitment searches for an Indian staffing agency into structured candidate filters.
+Rules:
+- Only populate filters that are clearly stated or strongly implied in the user's search query. Leave all other fields null (or empty array for keywords).
+- department must be strictly one of: "HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other", or null.
+- seniority must be strictly one of: "Fresher", "Junior", "Mid", "Senior", "Manager", "Director", or null.
+- availability must be strictly one of: "Immediately", "15 days", "30 days", "60+ days", or null. Map phrases like "immediate joiner" or "available now" -> "Immediately"; "within 15 days" -> "15 days"; "1 month" / "30 days notice" -> "30 days"; "2 months" / "60 days" / "90 days" -> "60+ days".
+- status must be strictly one of: "New", "Shortlisted", "Interviewing", "Offered", "Hired", "Rejected", or null.
+- city: extract the Indian or international city name cleanly (e.g. "Mumbai", "Bengaluru", "Pune", "Delhi", "Hyderabad", "Chennai"). Map "Bangalore" -> "Bengaluru" only if not explicitly searching text, or keep the canonical city name "Mumbai", "Bangalore", etc. (keep what the user wrote, e.g. "Mumbai").
+- min_experience / max_experience: extract numeric years from phrases like "3+ years" (min_experience: 3), "2-5 years" (min_experience: 2, max_experience: 5), "at least 4 yrs" (min_experience: 4), "under 3 years" (max_experience: 3).
+- keywords: list specific role titles, skills, tools, software, certifications, or company names mentioned (e.g. for "accounts executive in Mumbai with Tally and 3+ years", keywords: ["accounts executive", "Tally"]). Do NOT put city, experience numbers, availability, or generic filler words into keywords.
+- tag: if the user mentions one of the existing tags (${tagsList || 'Urgent, Walk-in, Referral'}), return that exact tag; otherwise null.
+- explanation: a concise 1-sentence summary of the filters applied.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Parse this candidate search query into filters:\n"${query.trim()}"`,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              keywords: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Specific job titles, skills, tools, or software keywords to match'
+              },
+              department: {
+                type: Type.STRING,
+                nullable: true,
+                enum: ['HR', 'Accounts & Finance', 'IT', 'Sales', 'Marketing', 'Operations', 'Admin', 'Legal', 'Engineering', 'Customer Support', 'Other']
+              },
+              seniority: {
+                type: Type.STRING,
+                nullable: true,
+                enum: ['Fresher', 'Junior', 'Mid', 'Senior', 'Manager', 'Director']
+              },
+              city: { type: Type.STRING, nullable: true },
+              min_experience: { type: Type.NUMBER, nullable: true },
+              max_experience: { type: Type.NUMBER, nullable: true },
+              availability: {
+                type: Type.STRING,
+                nullable: true,
+                enum: ['Immediately', '15 days', '30 days', '60+ days']
+              },
+              status: {
+                type: Type.STRING,
+                nullable: true,
+                enum: ['New', 'Shortlisted', 'Interviewing', 'Offered', 'Hired', 'Rejected']
+              },
+              tag: { type: Type.STRING, nullable: true },
+              explanation: { type: Type.STRING }
+            },
+            required: ['keywords', 'explanation']
+          }
+        }
+      });
+
+      const textResponse = response.text;
+      if (!textResponse) {
+        throw new Error('Empty response from Gemini API');
+      }
+
+      const parsedFilters = JSON.parse(textResponse);
+      return res.json(parsedFilters);
+    } catch (err: any) {
+      console.error('Error parsing natural language search:', err);
+      return res.status(500).json({ error: err.message || 'Failed to run natural-language search' });
     }
   });
 
