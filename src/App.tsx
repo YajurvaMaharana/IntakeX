@@ -3,6 +3,7 @@ import mammoth from 'mammoth';
 import { auth, googleProvider, db, storage, ref, uploadBytes, getDownloadURL, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, updateProfile, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, OperationType, logFirestoreError, User } from './firebase';
 import { collection, doc, setDoc, deleteDoc, onSnapshot, getDoc, getDocs } from 'firebase/firestore';
 import PipelineView from './components/PipelineView';
+import CandidateProfileModal, { getLocalDateString } from './components/CandidateProfileModal';
 import { 
   LayoutDashboard, 
   UserPlus, 
@@ -58,7 +59,10 @@ import {
   Play,
   Columns3,
   History,
-  ArrowRight
+  ArrowRight,
+  PhoneCall,
+  CalendarClock,
+  Bell
 } from 'lucide-react';
 
 export interface Candidate {
@@ -94,6 +98,27 @@ export interface Candidate {
   resume_url?: string;
   tags?: string[];
   stage_history?: StageHistoryItem[];
+  activity_log?: ActivityLogItem[];
+  follow_up?: FollowUpReminder | null;
+  last_contacted_at?: string | null;
+}
+
+export type ActivityType = 'note' | 'call' | 'whatsapp' | 'email' | 'status' | 'followup';
+
+export interface ActivityLogItem {
+  id: string;
+  type: ActivityType;
+  title: string;
+  details?: string;
+  date: string;
+  user: string;
+}
+
+export interface FollowUpReminder {
+  date: string;
+  note: string;
+  setBy: string;
+  setAt: string;
 }
 
 export type PipelineStage =
@@ -575,16 +600,91 @@ export default function App() {
     }
   };
 
-  const handleUpdateCandidate = async (updated: Candidate) => {
+  const currentUserName = firebaseUser?.displayName || firebaseUser?.email || 'Recruiter';
+
+  const handleUpdateCandidate = async (updated: Candidate, silentToast = false) => {
     const userId = firebaseUser?.uid;
     if (!userId) return;
     try {
-      await setDoc(doc(db, 'teams', 'default-team', 'candidates', updated.id), { ...updated, userId }, { merge: true });
-      setSelectedCandidate(updated);
-      showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
+      const existing = candidates.find(c => c.id === updated.id);
+      const patch: Record<string, any> = { id: updated.id, userId };
+      Object.entries(updated).forEach(([key, value]) => {
+        if (value === undefined) return;
+        if (!existing || JSON.stringify((existing as any)[key]) !== JSON.stringify(value)) {
+          patch[key] = value;
+        }
+      });
+      await setDoc(doc(db, 'teams', 'default-team', 'candidates', updated.id), patch, { merge: true });
+      setSelectedCandidate((prev) => (prev && prev.id === updated.id ? updated : prev));
+      if (!silentToast) {
+        showToast(`Updated profile for ${updated.full_name || 'Candidate'}`);
+      }
     } catch (err: any) {
-      console.error(err);
+      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${updated.id}`);
       showToast('Error updating candidate.');
+    }
+  };
+
+  const handleMarkAsContacted = async (cand: Candidate, callNote?: string) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
+    const now = new Date().toISOString();
+    const callActivity: ActivityLogItem = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: 'call',
+      title: 'Marked as contacted (Phone Call)',
+      details: callNote?.trim() || '',
+      date: now,
+      user: currentUserName
+    };
+    const nextLog = [callActivity, ...(cand.activity_log || [])].slice(0, 500);
+    const updated: Candidate = {
+      ...cand,
+      last_contacted_at: now,
+      activity_log: nextLog
+    };
+    try {
+      await setDoc(
+        doc(db, 'teams', 'default-team', 'candidates', cand.id),
+        { id: cand.id, last_contacted_at: now, activity_log: nextLog },
+        { merge: true }
+      );
+      setSelectedCandidate((prev) => (prev && prev.id === cand.id ? updated : prev));
+      showToast(`Call logged for ${cand.full_name || 'Candidate'}`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${cand.id}`);
+      showToast('Error logging call.');
+    }
+  };
+
+  const handleCompleteFollowUp = async (cand: Candidate) => {
+    if (!cand.follow_up) return;
+    const now = new Date().toISOString();
+    const prev = cand.follow_up;
+    const doneActivity: ActivityLogItem = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: 'followup',
+      title: `Follow-up completed (${prev.date})`,
+      details: prev.note || '',
+      date: now,
+      user: currentUserName
+    };
+    const nextLog = [doneActivity, ...(cand.activity_log || [])].slice(0, 500);
+    try {
+      await setDoc(
+        doc(db, 'teams', 'default-team', 'candidates', cand.id),
+        { id: cand.id, follow_up: null, activity_log: nextLog },
+        { merge: true }
+      );
+      setSelectedCandidate((prevSel) =>
+        prevSel && prevSel.id === cand.id
+          ? { ...prevSel, follow_up: null, activity_log: nextLog }
+          : prevSel
+      );
+      showToast(`Follow-up completed for ${cand.full_name || 'Candidate'}`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, `teams/default-team/candidates/${cand.id}`);
+      showToast('Error completing follow-up.');
     }
   };
 
@@ -815,6 +915,17 @@ export default function App() {
     };
 
     const updatedHistory = [...(cand.stage_history || []), historyItem];
+    const stageActivity: ActivityLogItem = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: 'status',
+      title: existingEntry
+        ? `Pipeline: ${existingEntry.stage} → ${initialStage}`
+        : `Added to Pipeline: ${initialStage}`,
+      details: `${opening.title} • ${clientName}`,
+      date: now,
+      user: changedBy
+    };
+    const updatedActivityLog = [stageActivity, ...(cand.activity_log || [])].slice(0, 500);
     const updatedTags = Array.from(new Set([...(cand.tags || []), opening.title]));
     const mappedStatus = mapPipelineStageToCandidateStatus(initialStage);
 
@@ -825,7 +936,8 @@ export default function App() {
         {
           status: mappedStatus,
           tags: updatedTags,
-          stage_history: updatedHistory
+          stage_history: updatedHistory,
+          activity_log: updatedActivityLog
         },
         { merge: true }
       );
@@ -865,12 +977,22 @@ export default function App() {
       await setDoc(doc(db, 'teams', 'default-team', 'pipeline', entry.id), updatedEntry, { merge: true });
       if (cand) {
         const updatedHistory = [...(cand.stage_history || []), historyItem];
+        const stageActivity: ActivityLogItem = {
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          type: 'status',
+          title: `Pipeline: ${entry.stage} → ${newStage}`,
+          details: `${opening?.title || 'Job Opening'}${client?.company_name ? ` • ${client.company_name}` : ''}`,
+          date: now,
+          user: changedBy
+        };
+        const updatedActivityLog = [stageActivity, ...(cand.activity_log || [])].slice(0, 500);
         const mappedStatus = mapPipelineStageToCandidateStatus(newStage);
         await setDoc(
           doc(db, 'teams', 'default-team', 'candidates', cand.id),
           {
             status: mappedStatus,
-            stage_history: updatedHistory
+            stage_history: updatedHistory,
+            activity_log: updatedActivityLog
           },
           { merge: true }
         );
@@ -1209,7 +1331,14 @@ export default function App() {
 
         <div className="p-4 sm:p-6 md:p-8 flex-1">
           {activeTab === 'dashboard' && (
-            <DashboardView candidates={candidates} onNavigateFilter={handleNavigateWithFilter} onViewCandidate={(c) => setSelectedCandidate(c)} onNavigateTab={(tab) => setActiveTab(tab)} />
+            <DashboardView
+              candidates={candidates}
+              onNavigateFilter={handleNavigateWithFilter}
+              onViewCandidate={(c) => setSelectedCandidate(c)}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onMarkContacted={handleMarkAsContacted}
+              onCompleteFollowUp={handleCompleteFollowUp}
+            />
           )}
           {activeTab === 'add' && (
             <AddCandidateView onCandidateAdded={handleAttemptAddCandidate} />
@@ -1235,7 +1364,7 @@ export default function App() {
             <MatchJobView candidates={candidates} onViewCandidate={(c) => setSelectedCandidate(c)} />
           )}
           {activeTab === 'all' && (
-            <AllCandidatesView candidates={candidates} initialFilters={initialFilters} onDelete={handleDeleteCandidate} onView={(c) => setSelectedCandidate(c)} onNavigateAdd={() => setActiveTab('add')} userRole={userRole} showToast={showToast} />
+            <AllCandidatesView candidates={candidates} initialFilters={initialFilters} onDelete={handleDeleteCandidate} onView={(c) => setSelectedCandidate(c)} onNavigateAdd={() => setActiveTab('add')} userRole={userRole} currentUserName={currentUserName} showToast={showToast} />
           )}
           {activeTab === 'clients' && (
             <ClientsView clients={clients} openings={openings} candidates={candidates} pipelineEntries={pipelineEntries} onAddClient={handleAddClient} onDeleteClient={handleDeleteClient} userRole={userRole} showToast={showToast} />
@@ -1285,8 +1414,14 @@ export default function App() {
       {selectedCandidate && (
         <CandidateProfileModal
           candidate={candidates.find(c => c.id === selectedCandidate.id) || selectedCandidate}
+          currentUserName={currentUserName}
+          openings={openings}
+          clients={clients}
+          pipelineEntries={pipelineEntries}
           onUpdate={handleUpdateCandidate}
+          onMarkContacted={handleMarkAsContacted}
           onClose={() => setSelectedCandidate(null)}
+          showToast={showToast}
         />
       )}
     </div>
@@ -1314,11 +1449,31 @@ function SidebarButton({ active, onClick, icon, label, badge }: { active: boolea
   );
 }
 
-function DashboardView({ candidates, onNavigateFilter, onViewCandidate, onNavigateTab }: { candidates: Candidate[]; onNavigateFilter: (f: any) => void; onViewCandidate: (c: Candidate) => void; onNavigateTab: (tab: any) => void }) {
+function DashboardView({
+  candidates,
+  onNavigateFilter,
+  onViewCandidate,
+  onNavigateTab,
+  onMarkContacted,
+  onCompleteFollowUp
+}: {
+  candidates: Candidate[];
+  onNavigateFilter: (f: any) => void;
+  onViewCandidate: (c: Candidate) => void;
+  onNavigateTab: (tab: any) => void;
+  onMarkContacted: (c: Candidate) => void;
+  onCompleteFollowUp: (c: Candidate) => void;
+}) {
   const total = candidates.length;
   const newCount = candidates.filter(c => c.status === 'New').length;
   const interviewingCount = candidates.filter(c => c.status === 'Interviewing' || c.status === 'Shortlisted').length;
   const offeredCount = candidates.filter(c => c.status === 'Offered' || c.status === 'Hired').length;
+
+  const todayStr = getLocalDateString();
+  const todaysFollowUps = candidates.filter(c => c.follow_up?.date === todayStr);
+  const overdueFollowUps = candidates
+    .filter(c => c.follow_up?.date && c.follow_up.date < todayStr)
+    .sort((a, b) => (a.follow_up?.date || '').localeCompare(b.follow_up?.date || ''));
 
   const deptCounts: Record<string, number> = {};
   candidates.forEach(c => {
@@ -1381,6 +1536,150 @@ function DashboardView({ candidates, onNavigateFilter, onViewCandidate, onNaviga
             <h3 className="text-3xl font-extrabold text-slate-950 dark:text-white">{offeredCount}</h3>
             <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center">Success <ChevronRight className="w-3.5 h-3.5 ml-0.5" /></span>
           </div>
+        </div>
+      </div>
+
+      {/* Follow-up Reminders Row: Today's Follow-ups & Overdue */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Today's Follow-ups Card */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-amber-200/80 dark:border-amber-900/60 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2.5">
+              <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400">
+                <CalendarClock className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base text-slate-950 dark:text-white">Today&apos;s Follow-ups</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Scheduled for {todayStr}</p>
+              </div>
+            </div>
+            <span className="text-sm font-extrabold px-3 py-1 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300">
+              {todaysFollowUps.length}
+            </span>
+          </div>
+
+          {todaysFollowUps.length === 0 ? (
+            <div className="py-6 text-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              No follow-ups due today. Open any candidate profile to schedule a follow-up reminder.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              {todaysFollowUps.map((c) => (
+                <div
+                  key={c.id}
+                  className="p-3.5 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div
+                    onClick={() => onViewCandidate(c)}
+                    className="min-w-0 flex-1 cursor-pointer"
+                  >
+                    <div className="font-bold text-sm text-slate-950 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate">
+                      {c.full_name || 'Unnamed Candidate'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {c.job_title || 'General'} {c.phone ? `• ${c.phone}` : ''}
+                    </div>
+                    {c.follow_up?.note && (
+                      <p className="text-xs text-amber-800 dark:text-amber-300 font-medium mt-1">
+                        {c.follow_up.note}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-1.5 shrink-0">
+                    <button
+                      onClick={() => onMarkContacted(c)}
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center space-x-1"
+                      title="Log phone call"
+                    >
+                      <PhoneCall className="w-3 h-3" />
+                      <span>Contacted</span>
+                    </button>
+                    <button
+                      onClick={() => onCompleteFollowUp(c)}
+                      className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 rounded-lg text-[11px] font-bold flex items-center space-x-1"
+                      title="Mark follow-up done"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                      <span>Done</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Overdue Follow-ups Card */}
+        <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-red-200/80 dark:border-red-900/60 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2.5">
+              <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base text-slate-950 dark:text-white">Overdue</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Missed follow-up reminders</p>
+              </div>
+            </div>
+            <span className="text-sm font-extrabold px-3 py-1 rounded-full bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300">
+              {overdueFollowUps.length}
+            </span>
+          </div>
+
+          {overdueFollowUps.length === 0 ? (
+            <div className="py-6 text-center rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              All caught up! No overdue candidate follow-ups.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+              {overdueFollowUps.map((c) => (
+                <div
+                  key={c.id}
+                  className="p-3.5 rounded-xl bg-red-50/50 dark:bg-red-950/20 border border-red-200/70 dark:border-red-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div
+                    onClick={() => onViewCandidate(c)}
+                    className="min-w-0 flex-1 cursor-pointer"
+                  >
+                    <div className="flex items-center space-x-2">
+                      <span className="font-bold text-sm text-slate-950 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate">
+                        {c.full_name || 'Unnamed Candidate'}
+                      </span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 shrink-0">
+                        Due {c.follow_up?.date}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {c.job_title || 'General'} {c.phone ? `• ${c.phone}` : ''}
+                    </div>
+                    {c.follow_up?.note && (
+                      <p className="text-xs text-red-700 dark:text-red-300 font-medium mt-1">
+                        {c.follow_up.note}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-1.5 shrink-0">
+                    <button
+                      onClick={() => onMarkContacted(c)}
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center space-x-1"
+                      title="Log phone call"
+                    >
+                      <PhoneCall className="w-3 h-3" />
+                      <span>Contacted</span>
+                    </button>
+                    <button
+                      onClick={() => onCompleteFollowUp(c)}
+                      className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 rounded-lg text-[11px] font-bold flex items-center space-x-1"
+                      title="Mark follow-up done"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                      <span>Done</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2168,7 +2467,7 @@ function MatchJobView({ candidates, onViewCandidate }: { candidates: Candidate[]
   );
 }
 
-function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNavigateAdd, userRole, showToast }: { candidates: Candidate[]; initialFilters: any; onDelete: (id: string) => void; onView: (c: Candidate) => void; onNavigateAdd: () => void; userRole: string; showToast: (msg: string) => void }) {
+function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNavigateAdd, userRole, currentUserName, showToast }: { candidates: Candidate[]; initialFilters: any; onDelete: (id: string) => void; onView: (c: Candidate) => void; onNavigateAdd: () => void; userRole: string; currentUserName: string; showToast: (msg: string) => void }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDept, setSelectedDept] = useState(initialFilters.dept || 'all');
   const [selectedSeniority, setSelectedSeniority] = useState(initialFilters.seniority || 'all');
@@ -2234,35 +2533,62 @@ function AllCandidatesView({ candidates, initialFilters, onDelete, onView, onNav
   };
 
   const handleBulkStatusApply = async () => {
-    for (const id of selectedIds) {
-      const cand = candidates.find(c => c.id === id);
-      if (cand) {
-        const updated = { ...cand, status: bulkStatusValue };
-        await setDoc(doc(db, 'teams', 'default-team', 'candidates', id), updated, { merge: true });
+    const now = new Date().toISOString();
+    try {
+      for (const id of selectedIds) {
+        const cand = candidates.find(c => c.id === id);
+        if (cand) {
+          const prevStatus = cand.status || 'New';
+          const statusActivity: ActivityLogItem = {
+            id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'status',
+            title: `Status changed from ${prevStatus} to ${bulkStatusValue}`,
+            details: 'Updated via bulk action',
+            date: now,
+            user: currentUserName
+          };
+          const nextLog = [statusActivity, ...(cand.activity_log || [])].slice(0, 500);
+          await setDoc(
+            doc(db, 'teams', 'default-team', 'candidates', id),
+            { id, status: bulkStatusValue, activity_log: nextLog },
+            { merge: true }
+          );
+        }
       }
+      setBulkStatusModal(false);
+      setSelectedIds([]);
+      showToast(`Updated status for selected candidates to ${bulkStatusValue}.`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, 'teams/default-team/candidates');
+      showToast('Error updating candidate statuses.');
     }
-    setBulkStatusModal(false);
-    setSelectedIds([]);
-    showToast(`Updated status for selected candidates to ${bulkStatusValue}.`);
   };
 
   const handleBulkTagApply = async () => {
     if (!bulkTagValue.trim()) return;
     const tag = bulkTagValue.trim();
-    for (const id of selectedIds) {
-      const cand = candidates.find(c => c.id === id);
-      if (cand) {
-        const currentTags = cand.tags || [];
-        if (!currentTags.includes(tag)) {
-          const updated = { ...cand, tags: [...currentTags, tag] };
-          await setDoc(doc(db, 'teams', 'default-team', 'candidates', id), updated, { merge: true });
+    try {
+      for (const id of selectedIds) {
+        const cand = candidates.find(c => c.id === id);
+        if (cand) {
+          const currentTags = cand.tags || [];
+          if (!currentTags.includes(tag)) {
+            await setDoc(
+              doc(db, 'teams', 'default-team', 'candidates', id),
+              { id, tags: [...currentTags, tag] },
+              { merge: true }
+            );
+          }
         }
       }
+      setBulkTagModal(false);
+      setBulkTagValue('');
+      setSelectedIds([]);
+      showToast(`Added tag "${tag}" to selected candidates.`);
+    } catch (err) {
+      logFirestoreError(err, OperationType.UPDATE, 'teams/default-team/candidates');
+      showToast('Error adding tags to candidates.');
     }
-    setBulkTagModal(false);
-    setBulkTagValue('');
-    setSelectedIds([]);
-    showToast(`Added tag "${tag}" to selected candidates.`);
   };
 
   return (
@@ -2729,265 +3055,6 @@ function TeamManagementView({ teamMembers, invites, userRole, currentUserEmail, 
             </div>
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-function CandidateProfileModal({ candidate, onUpdate, onClose }: { candidate: Candidate; onUpdate: (c: Candidate) => void; onClose: () => void }) {
-  const [editingField, setEditingField] = useState<string | null>(null);
-  const [editValues, setEditValues] = useState<any>({ ...candidate });
-  const [newTagInput, setNewTagInput] = useState('');
-
-  const handleSaveField = (field: string) => {
-    const updated = { ...candidate, ...editValues };
-    onUpdate(updated);
-    setEditingField(null);
-  };
-
-  const handleAddTag = () => {
-    if (!newTagInput.trim()) return;
-    const tag = newTagInput.trim();
-    const currentTags = candidate.tags || [];
-    if (!currentTags.includes(tag)) {
-      const updated = { ...candidate, tags: [...currentTags, tag] };
-      onUpdate(updated);
-    }
-    setNewTagInput('');
-  };
-
-  const handleRemoveTag = (tagToRemove: string) => {
-    const currentTags = candidate.tags || [];
-    const updated = { ...candidate, tags: currentTags.filter(t => t !== tagToRemove) };
-    onUpdate(updated);
-  };
-
-  const handleDownloadResume = () => {
-    const content = `CANDIDATE PROFILE: ${candidate.full_name || 'N/A'}
-Email: ${candidate.email || 'N/A'}
-Phone: ${candidate.phone || 'N/A'}
-Department: ${candidate.department || 'N/A'}
-Job Title: ${candidate.job_title || 'N/A'}
-Seniority: ${candidate.seniority || 'N/A'}
-Experience: ${candidate.total_experience_years !== null ? `${candidate.total_experience_years} years` : 'N/A'}
-Current Employer: ${candidate.current_employer || 'N/A'}
-City: ${candidate.city || 'N/A'}, State: ${candidate.state || 'N/A'}
-Skills: ${(candidate.skills || []).join(', ')}
-Tools: ${(candidate.tools || []).join(', ')}
-Summary: ${candidate.summary || 'N/A'}
-`;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(candidate.full_name || 'candidate').replace(/\s+/g, '_')}_resume.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6 p-6 md:p-8 animate-fade-in">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-          <div className="flex items-center space-x-4">
-            <div className="w-14 h-14 rounded-2xl bg-blue-600 text-white font-extrabold flex items-center justify-center text-xl shadow-lg shadow-blue-500/20">
-              {candidate.full_name ? candidate.full_name.charAt(0).toUpperCase() : 'C'}
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                {editingField === 'full_name' ? (
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="text"
-                      value={editValues.full_name || ''}
-                      onChange={(e) => setEditValues({ ...editValues, full_name: e.target.value })}
-                      className="px-2 py-1 rounded border border-blue-500 text-lg font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                    />
-                    <button onClick={() => handleSaveField('full_name')} className="p-1 bg-blue-600 text-white rounded"><Save className="w-4 h-4" /></button>
-                  </div>
-                ) : (
-                  <>
-                    <h3 className="text-xl font-extrabold text-slate-950 dark:text-white">{candidate.full_name || 'Unnamed Candidate'}</h3>
-                    <button onClick={() => setEditingField('full_name')} className="text-slate-400 hover:text-blue-600"><Edit3 className="w-3.5 h-3.5" /></button>
-                  </>
-                )}
-                <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold ${
-                  candidate.status === 'Hired' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' :
-                  candidate.status === 'Interviewing' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300' :
-                  'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                }`}>
-                  {candidate.status || 'New'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                {candidate.job_title || 'General'} • {candidate.current_employer || 'Independent'} • AI Confidence: <span className="font-bold text-blue-600">{candidate.confidence}%</span>
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={handleDownloadResume}
-              className="px-3.5 py-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-bold rounded-xl text-xs hover:bg-blue-100 flex items-center space-x-1.5"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download Original Resume</span>
-            </button>
-            <button onClick={onClose} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-800/40 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
-            <div className="flex items-center space-x-3">
-              <Mail className="w-4 h-4 text-slate-400 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Email Address</span>
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">{candidate.email || 'Not provided'}</span>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-3">
-              <Phone className="w-4 h-4 text-slate-400 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Phone Number</span>
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">{candidate.phone || 'Not provided'}</span>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-3">
-              <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Location</span>
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">{[candidate.city, candidate.state, candidate.country].filter(Boolean).join(', ') || 'India'}</span>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-3">
-              <Briefcase className="w-4 h-4 text-slate-400 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Experience & Seniority</span>
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate block">{candidate.total_experience_years !== null ? `${candidate.total_experience_years} years` : 'N/A'} • {candidate.seniority || 'Mid'}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h4 className="font-bold text-sm text-slate-950 dark:text-white">Professional Summary</h4>
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              {candidate.summary || 'No summary available.'}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h4 className="font-bold text-sm text-slate-950 dark:text-white">Skills & Expertise</h4>
-            <div className="flex flex-wrap gap-1.5">
-              {(candidate.skills || []).map((s, idx) => (
-                <span key={idx} className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-semibold border border-blue-200 dark:border-blue-900">
-                  {s}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h4 className="font-bold text-sm text-slate-950 dark:text-white">Custom Tags</h4>
-            <div className="flex flex-wrap items-center gap-2">
-              {candidate.tags && candidate.tags.map((t, idx) => (
-                <span key={idx} className="inline-flex items-center space-x-1.5 px-2.5 py-1 bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 rounded-lg text-xs font-semibold border border-purple-200 dark:border-purple-900">
-                  <span>{t}</span>
-                  <button onClick={() => handleRemoveTag(t)} className="hover:text-red-500"><X className="w-3 h-3" /></button>
-                </span>
-              ))}
-              <div className="flex items-center space-x-2">
-                <input
-                  type="text"
-                  value={newTagInput}
-                  onChange={(e) => setNewTagInput(e.target.value)}
-                  placeholder="Add tag (e.g. Urgent)"
-                  className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200"
-                />
-                <button onClick={handleAddTag} className="px-3 py-1 bg-blue-600 text-white font-bold rounded-lg text-xs">Add Tag</button>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h4 className="font-bold text-sm text-slate-950 dark:text-white">Pipeline Status & Notes</h4>
-            <div className="flex items-center space-x-3">
-              <select
-                value={candidate.status || 'New'}
-                onChange={(e) => onUpdate({ ...candidate, status: e.target.value })}
-                className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
-              >
-                <option value="New">New</option>
-                <option value="Shortlisted">Shortlisted</option>
-                <option value="Interviewing">Interviewing</option>
-                <option value="Offered">Offered</option>
-                <option value="Hired">Hired</option>
-                <option value="Rejected">Rejected</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h4 className="font-bold text-sm text-slate-950 dark:text-white flex items-center space-x-2">
-              <History className="w-4 h-4 text-blue-600" />
-              <span>Pipeline Stage History</span>
-              {candidate.stage_history && candidate.stage_history.length > 0 && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold">
-                  {candidate.stage_history.length}
-                </span>
-              )}
-            </h4>
-            {!candidate.stage_history || candidate.stage_history.length === 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                No pipeline stage transitions recorded yet. Add this candidate to a job opening pipeline to track stages.
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                {[...candidate.stage_history]
-                  .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-                  .map((item, idx) => (
-                    <div
-                      key={`${item.openingId}-${item.date}-${idx}`}
-                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                          {item.fromStage ? (
-                            <>
-                              <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px]">
-                                {item.fromStage}
-                              </span>
-                              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-                            </>
-                          ) : (
-                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Added to</span>
-                          )}
-                          <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[11px]">
-                            {item.toStage}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                          <span className="font-semibold">{item.openingTitle}</span>
-                          {item.clientName ? ` • ${item.clientName}` : ''}
-                        </div>
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 sm:text-right shrink-0">
-                        <div className="font-semibold text-slate-700 dark:text-slate-300">
-                          {new Date(item.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} •{' '}
-                          {new Date(item.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-                        </div>
-                        <div>by {item.changedBy}</div>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
-        </div>
       </div>
     </div>
   );

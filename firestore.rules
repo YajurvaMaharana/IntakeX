@@ -41,42 +41,67 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isOptionalStringOrNumber(data, field, maxLen) {
+      return !(field in data) || data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen) ||
+        (data[field] is number);
+    }
+
+    function isOptionalStringOrTimestamp(data, field, maxLen) {
+      return !(field in data) || data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen) ||
+        (data[field] is timestamp);
+    }
+
     function isOptionalList(data, field, maxLen) {
       return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxLen);
     }
 
+    function isOptionalFollowUp(data) {
+      return !('follow_up' in data) || data.follow_up == null || (
+        data.follow_up is map &&
+        ('date' in data.follow_up) &&
+        data.follow_up.date is string && data.follow_up.date.size() <= 30 &&
+        isOptionalString(data.follow_up, 'note', 2000) &&
+        isOptionalString(data.follow_up, 'setBy', 200) &&
+        isOptionalString(data.follow_up, 'setAt', 100)
+      );
+    }
+
     function isValidCandidate(data) {
-      return data.keys().hasAll(['id']) &&
-        isValidId(data.id) &&
-        isOptionalString(data, 'full_name', 200) &&
-        isOptionalString(data, 'email', 200) &&
-        isOptionalString(data, 'phone', 50) &&
-        isOptionalString(data, 'linkedin', 500) &&
-        isOptionalString(data, 'city', 100) &&
-        isOptionalString(data, 'state', 100) &&
-        isOptionalString(data, 'country', 100) &&
-        isOptionalString(data, 'department', 100) &&
-        isOptionalString(data, 'job_title', 200) &&
-        isOptionalString(data, 'seniority', 50) &&
-        isOptionalString(data, 'current_employer', 200) &&
-        isOptionalString(data, 'highest_education', 200) &&
-        isOptionalString(data, 'university', 200) &&
-        isOptionalString(data, 'notice_period', 50) &&
-        isOptionalString(data, 'expected_salary', 50) &&
-        isOptionalString(data, 'summary', 5000) &&
-        isOptionalString(data, 'notes', 5000) &&
-        isOptionalString(data, 'status', 50) &&
-        isOptionalString(data, 'parsed_at', 100) &&
-        isOptionalString(data, 'original_filename', 300) &&
-        isOptionalString(data, 'resume_url', 1000) &&
+      return (!('id' in data) || data.id == null || isValidId(data.id)) &&
+        isOptionalString(data, 'full_name', 500) &&
+        isOptionalString(data, 'email', 300) &&
+        isOptionalStringOrNumber(data, 'phone', 100) &&
+        isOptionalString(data, 'linkedin', 1000) &&
+        isOptionalString(data, 'city', 200) &&
+        isOptionalString(data, 'state', 200) &&
+        isOptionalString(data, 'country', 200) &&
+        isOptionalString(data, 'department', 200) &&
+        isOptionalString(data, 'job_title', 500) &&
+        isOptionalString(data, 'seniority', 200) &&
+        isOptionalString(data, 'current_employer', 500) &&
+        isOptionalString(data, 'highest_education', 500) &&
+        isOptionalString(data, 'university', 500) &&
+        isOptionalStringOrNumber(data, 'notice_period', 200) &&
+        isOptionalStringOrNumber(data, 'expected_salary', 200) &&
+        isOptionalString(data, 'summary', 20000) &&
+        isOptionalString(data, 'notes', 20000) &&
+        isOptionalString(data, 'status', 100) &&
+        isOptionalStringOrTimestamp(data, 'parsed_at', 100) &&
+        isOptionalString(data, 'original_filename', 500) &&
+        isOptionalString(data, 'resume_url', 500000) &&
         isOptionalString(data, 'userId', 128) &&
-        isOptionalList(data, 'skills', 100) &&
-        isOptionalList(data, 'tools', 100) &&
-        isOptionalList(data, 'certifications', 100) &&
-        isOptionalList(data, 'languages', 50) &&
-        isOptionalList(data, 'missing_fields', 100) &&
-        isOptionalList(data, 'tags', 100) &&
-        isOptionalList(data, 'stage_history', 200);
+        isOptionalString(data, 'last_contacted_at', 100) &&
+        isOptionalList(data, 'skills', 200) &&
+        isOptionalList(data, 'tools', 200) &&
+        isOptionalList(data, 'certifications', 200) &&
+        isOptionalList(data, 'languages', 100) &&
+        isOptionalList(data, 'missing_fields', 200) &&
+        isOptionalList(data, 'tags', 200) &&
+        isOptionalList(data, 'stage_history', 500) &&
+        isOptionalList(data, 'activity_log', 500) &&
+        isOptionalFollowUp(data);
     }
 
     function isValidClient(data) {
@@ -167,11 +192,53 @@ service cloud.firestore {
       allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(inviteId);
     }
 
+    function isValidCandidateUpdate(data, prev) {
+      let affected = data.diff(prev).affectedKeys();
+      return (!affected.hasAny(['id']) || (data.id is string && isValidId(data.id))) &&
+        (!affected.hasAny(['full_name']) || isOptionalString(data, 'full_name', 500)) &&
+        (!affected.hasAny(['email']) || isOptionalString(data, 'email', 300)) &&
+        (!affected.hasAny(['phone']) || isOptionalStringOrNumber(data, 'phone', 100)) &&
+        (!affected.hasAny(['linkedin']) || isOptionalString(data, 'linkedin', 1000)) &&
+        (!affected.hasAny(['city']) || isOptionalString(data, 'city', 200)) &&
+        (!affected.hasAny(['state']) || isOptionalString(data, 'state', 200)) &&
+        (!affected.hasAny(['country']) || isOptionalString(data, 'country', 200)) &&
+        (!affected.hasAny(['department']) || isOptionalString(data, 'department', 200)) &&
+        (!affected.hasAny(['job_title']) || isOptionalString(data, 'job_title', 500)) &&
+        (!affected.hasAny(['seniority']) || isOptionalString(data, 'seniority', 200)) &&
+        (!affected.hasAny(['current_employer']) || isOptionalString(data, 'current_employer', 500)) &&
+        (!affected.hasAny(['highest_education']) || isOptionalString(data, 'highest_education', 500)) &&
+        (!affected.hasAny(['university']) || isOptionalString(data, 'university', 500)) &&
+        (!affected.hasAny(['notice_period']) || isOptionalStringOrNumber(data, 'notice_period', 200)) &&
+        (!affected.hasAny(['expected_salary']) || isOptionalStringOrNumber(data, 'expected_salary', 200)) &&
+        (!affected.hasAny(['summary']) || isOptionalString(data, 'summary', 20000)) &&
+        (!affected.hasAny(['notes']) || isOptionalString(data, 'notes', 20000)) &&
+        (!affected.hasAny(['status']) || isOptionalString(data, 'status', 100)) &&
+        (!affected.hasAny(['parsed_at']) || isOptionalStringOrTimestamp(data, 'parsed_at', 100)) &&
+        (!affected.hasAny(['original_filename']) || isOptionalString(data, 'original_filename', 500)) &&
+        (!affected.hasAny(['resume_url']) || isOptionalString(data, 'resume_url', 500000)) &&
+        (!affected.hasAny(['userId']) || isOptionalString(data, 'userId', 128)) &&
+        (!affected.hasAny(['last_contacted_at']) || isOptionalString(data, 'last_contacted_at', 100)) &&
+        (!affected.hasAny(['skills']) || isOptionalList(data, 'skills', 200)) &&
+        (!affected.hasAny(['tools']) || isOptionalList(data, 'tools', 200)) &&
+        (!affected.hasAny(['certifications']) || isOptionalList(data, 'certifications', 200)) &&
+        (!affected.hasAny(['languages']) || isOptionalList(data, 'languages', 100)) &&
+        (!affected.hasAny(['missing_fields']) || isOptionalList(data, 'missing_fields', 200)) &&
+        (!affected.hasAny(['tags']) || isOptionalList(data, 'tags', 200)) &&
+        (!affected.hasAny(['stage_history']) || isOptionalList(data, 'stage_history', 500)) &&
+        (!affected.hasAny(['activity_log']) || isOptionalList(data, 'activity_log', 500)) &&
+        (!affected.hasAny(['follow_up']) || isOptionalFollowUp(data));
+    }
+
     // Team candidates
     match /teams/{teamId}/candidates/{candidateId} {
       allow read: if isTeamMember(teamId) || isBootstrappedAdmin();
-      allow create, update: if isSignedIn() && isValidId(teamId) && isValidId(candidateId) &&
+      allow create: if isSignedIn() && isValidId(teamId) && isValidId(candidateId) &&
+        request.resource.data.keys().hasAll(['id']) &&
+        isValidId(request.resource.data.id) &&
         isValidCandidate(request.resource.data) &&
+        (isTeamMember(teamId) || isBootstrappedAdmin());
+      allow update: if isSignedIn() && isValidId(teamId) && isValidId(candidateId) &&
+        isValidCandidateUpdate(request.resource.data, resource.data) &&
         (isTeamMember(teamId) || isBootstrappedAdmin());
       allow delete: if isTeamAdmin(teamId) && isValidId(teamId) && isValidId(candidateId);
     }
