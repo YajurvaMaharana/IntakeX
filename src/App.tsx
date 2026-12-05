@@ -91,6 +91,30 @@ export interface Candidate {
   tags?: string[];
 }
 
+export interface Client {
+  id: string;
+  company_name: string;
+  contact_person: string;
+  phone: string;
+  email: string;
+  city: string;
+  industry: string;
+  userId?: string;
+}
+
+export interface JobOpening {
+  id: string;
+  clientId: string;
+  title: string;
+  department: string;
+  city: string;
+  salary_range: string;
+  experience_required: string;
+  vacancies: number;
+  status: 'Open' | 'On hold' | 'Closed';
+  userId?: string;
+}
+
 const INITIAL_CANDIDATES: Candidate[] = [];
 
 function InTakeXLogo({ className = "w-8 h-8" }: { className?: string }) {
@@ -132,10 +156,12 @@ export default function App() {
     localStorage.setItem('intakex_dark', String(darkMode));
   }, [darkMode]);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match' | 'team'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'add' | 'bulk' | 'all' | 'match' | 'team' | 'clients' | 'openings'>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [openings, setOpenings] = useState<JobOpening[]>([]);
   const [userRole, setUserRole] = useState<'admin' | 'recruiter'>('admin');
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   const [invites, setInvites] = useState<any[]>([]);
@@ -286,9 +312,30 @@ export default function App() {
       console.error('Firestore candidates error:', err);
     });
 
+    const clientsColRef = collection(db, 'teams', 'default-team', 'clients');
+    const openingsColRef = collection(db, 'teams', 'default-team', 'openings');
+
+    const unsubscribeClients = onSnapshot(clientsColRef, (snapshot) => {
+      const loaded: Client[] = [];
+      snapshot.forEach(docSnap => {
+        loaded.push({ id: docSnap.id, ...docSnap.data() } as Client);
+      });
+      setClients(loaded);
+    });
+
+    const unsubscribeOpenings = onSnapshot(openingsColRef, (snapshot) => {
+      const loaded: JobOpening[] = [];
+      snapshot.forEach(docSnap => {
+        loaded.push({ id: docSnap.id, ...docSnap.data() } as JobOpening);
+      });
+      setOpenings(loaded);
+    });
+
     return () => {
       unsubscribeMembers();
       unsubscribeCandidates();
+      unsubscribeClients();
+      unsubscribeOpenings();
     };
   }, [firebaseUser]);
 
@@ -554,6 +601,72 @@ export default function App() {
     }
   };
 
+  const handleAddClient = async (clientData: Omit<Client, 'id'>) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
+    try {
+      const id = `client-${Date.now()}`;
+      const newClient = { ...clientData, id, userId };
+      await setDoc(doc(db, 'teams', 'default-team', 'clients', id), newClient);
+      showToast(`Successfully added client ${clientData.company_name}!`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error saving client.');
+    }
+  };
+
+  const handleDeleteClient = async (id: string) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can delete clients.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'clients', id));
+      showToast('Client deleted successfully.');
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error deleting client.');
+    }
+  };
+
+  const handleAddOpening = async (openingData: Omit<JobOpening, 'id'>) => {
+    const userId = firebaseUser?.uid;
+    if (!userId) return;
+    try {
+      const id = `opening-${Date.now()}`;
+      const newOpening = { ...openingData, id, userId };
+      await setDoc(doc(db, 'teams', 'default-team', 'openings', id), newOpening);
+      showToast(`Successfully created job opening for ${openingData.title}!`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error saving job opening.');
+    }
+  };
+
+  const handleDeleteOpening = async (id: string) => {
+    if (userRole !== 'admin') {
+      showToast('Access denied: Only Administrators can delete job openings.');
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'teams', 'default-team', 'openings', id));
+      showToast('Job opening deleted.');
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error deleting opening.');
+    }
+  };
+
+  const handleUpdateOpeningStatus = async (id: string, status: 'Open' | 'On hold' | 'Closed') => {
+    try {
+      await setDoc(doc(db, 'teams', 'default-team', 'openings', id), { status }, { merge: true });
+      showToast(`Updated opening status to ${status}.`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error updating opening status.');
+    }
+  };
+
   const handleNavigateWithFilter = (filter: { dept?: string; city?: string; seniority?: string; status?: string; newThisWeek?: boolean }) => {
     setInitialFilters(filter);
     setActiveTab('all');
@@ -766,6 +879,8 @@ export default function App() {
           <SidebarButton active={activeTab === 'bulk'} onClick={() => { setActiveTab('bulk'); setMobileMenuOpen(false); }} icon={<UploadCloud className="w-5 h-5" />} label="Bulk Upload" />
           <SidebarButton active={activeTab === 'match'} onClick={() => { setActiveTab('match'); setMobileMenuOpen(false); }} icon={<Target className="w-5 h-5" />} label="Match Job" />
           <SidebarButton active={activeTab === 'all'} onClick={() => { setActiveTab('all'); setMobileMenuOpen(false); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
+          <SidebarButton active={activeTab === 'clients'} onClick={() => { setActiveTab('clients'); setMobileMenuOpen(false); }} icon={<Building2 className="w-5 h-5" />} label="Clients" badge={clients.length} />
+          <SidebarButton active={activeTab === 'openings'} onClick={() => { setActiveTab('openings'); setMobileMenuOpen(false); }} icon={<Briefcase className="w-5 h-5" />} label="Job Openings" badge={openings.filter(o => o.status === 'Open').length} />
           <SidebarButton active={activeTab === 'team'} onClick={() => { setActiveTab('team'); setMobileMenuOpen(false); }} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           
           <button
@@ -805,6 +920,8 @@ export default function App() {
             <SidebarButton active={activeTab === 'bulk'} onClick={() => setActiveTab('bulk')} icon={<UploadCloud className="w-5 h-5" />} label="Bulk Upload" />
             <SidebarButton active={activeTab === 'match'} onClick={() => setActiveTab('match')} icon={<Target className="w-5 h-5" />} label="Match Job" />
             <SidebarButton active={activeTab === 'all'} onClick={() => { setInitialFilters({}); setActiveTab('all'); }} icon={<Users className="w-5 h-5" />} label="All Candidates" badge={candidates.length} />
+            <SidebarButton active={activeTab === 'clients'} onClick={() => setActiveTab('clients')} icon={<Building2 className="w-5 h-5" />} label="Clients" badge={clients.length} />
+            <SidebarButton active={activeTab === 'openings'} onClick={() => setActiveTab('openings')} icon={<Briefcase className="w-5 h-5" />} label="Job Openings" badge={openings.filter(o => o.status === 'Open').length} />
             <SidebarButton active={activeTab === 'team'} onClick={() => setActiveTab('team')} icon={<ShieldCheck className="w-5 h-5" />} label="Team & Staff" badge={teamMembers.length} />
           </nav>
         </div>
@@ -847,6 +964,8 @@ export default function App() {
             {activeTab === 'bulk' && 'Bulk Resume Upload & Parsing'}
             {activeTab === 'match' && 'AI Job Description Matching'}
             {activeTab === 'all' && 'All Candidate Vault'}
+            {activeTab === 'clients' && 'Client Portfolio'}
+            {activeTab === 'openings' && 'Job Openings & Placement Pipeline'}
             {activeTab === 'team' && 'Team & Staff Management'}
           </h2>
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
@@ -884,6 +1003,12 @@ export default function App() {
           )}
           {activeTab === 'all' && (
             <AllCandidatesView candidates={candidates} initialFilters={initialFilters} onDelete={handleDeleteCandidate} onView={(c) => setSelectedCandidate(c)} onNavigateAdd={() => setActiveTab('add')} userRole={userRole} showToast={showToast} />
+          )}
+          {activeTab === 'clients' && (
+            <ClientsView clients={clients} openings={openings} candidates={candidates} onAddClient={handleAddClient} onDeleteClient={handleDeleteClient} userRole={userRole} showToast={showToast} />
+          )}
+          {activeTab === 'openings' && (
+            <JobOpeningsView openings={openings} clients={clients} candidates={candidates} onAddOpening={handleAddOpening} onDeleteOpening={handleDeleteOpening} onUpdateStatus={handleUpdateOpeningStatus} onViewCandidate={(c: Candidate) => setSelectedCandidate(c)} showToast={showToast} />
           )}
           {activeTab === 'team' && (
             <TeamManagementView teamMembers={teamMembers} invites={invites} userRole={userRole} currentUserEmail={firebaseUser?.email || ''} onAddMember={handleAddStaffMember} onRemoveMember={handleRemoveStaffMember} onRemoveInvite={handleRemoveInvite} onResendInvite={handleResendInvite} onCopyLink={handleCopyInviteLink} onWhatsApp={handleShareWhatsApp} onUpdateRole={handleUpdateStaffRole} />
@@ -2555,6 +2680,545 @@ Summary: ${candidate.summary || 'N/A'}
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ClientsView({ clients, openings, candidates, onAddClient, onDeleteClient, userRole, showToast }: any) {
+  const [showModal, setShowModal] = useState(false);
+  const [form, setForm] = useState({
+    company_name: '',
+    contact_person: '',
+    phone: '',
+    email: '',
+    city: '',
+    industry: 'IT & Software'
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.company_name.trim()) return;
+    onAddClient(form);
+    setForm({ company_name: '', contact_person: '', phone: '', email: '', city: '', industry: 'IT & Software' });
+    setShowModal(false);
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+        <div>
+          <h3 className="text-xl font-bold text-slate-950 dark:text-white">Client Portfolio & Companies</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Manage client companies you recruit for, tracking active job openings and successful candidate placements.
+          </p>
+        </div>
+        <button
+          onClick={() => setShowModal(true)}
+          className="px-4 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs shadow-md shadow-blue-500/20 hover:bg-blue-700 transition-all flex items-center space-x-2 shrink-0"
+        >
+          <Building2 className="w-4 h-4" />
+          <span>Add New Client</span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {clients.length === 0 ? (
+          <div className="col-span-full py-16 text-center text-slate-500 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+            No clients added yet. Click "Add New Client" to get started.
+          </div>
+        ) : (
+          clients.map((client: Client) => {
+            const clientOpenings = openings.filter((o: JobOpening) => o.clientId === client.id);
+            const openingsCount = clientOpenings.length;
+            const placementsCount = candidates.filter((c: Candidate) => 
+              (c.status === 'Hired' || c.status === 'Offered') &&
+              clientOpenings.some((o: JobOpening) => c.job_title?.toLowerCase().includes(o.title.toLowerCase()) || c.department === o.department)
+            ).length;
+
+            return (
+              <div key={client.id} className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <h4 className="font-bold text-base text-slate-950 dark:text-white">{client.company_name}</h4>
+                      <p className="text-xs text-blue-600 dark:text-blue-400 font-semibold">{client.industry} • {client.city || 'India'}</p>
+                    </div>
+                    {userRole === 'admin' && (
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Are you sure you want to delete client ${client.company_name}?`)) {
+                            onDeleteClient(client.id);
+                          }
+                        }}
+                        className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100"
+                        title="Delete Client"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex items-center space-x-2">
+                      <span className="font-bold text-slate-400">Contact:</span>
+                      <span>{client.contact_person || 'Not specified'}</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <Phone className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{client.phone || 'N/A'}</span>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <Mail className="w-3.5 h-3.5 text-slate-400" />
+                      <span className="truncate">{client.email || 'N/A'}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl text-center">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Openings</span>
+                    <span className="text-xl font-extrabold text-blue-600">{openingsCount}</span>
+                  </div>
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl text-center">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Placements</span>
+                    <span className="text-xl font-extrabold text-emerald-600">{placementsCount}</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl space-y-5 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between">
+              <h4 className="font-bold text-lg text-slate-950 dark:text-white">Add New Client Company</h4>
+              <button onClick={() => setShowModal(false)} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Company Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={form.company_name}
+                  onChange={(e) => setForm({ ...form, company_name: e.target.value })}
+                  placeholder="Infosys / Tech Mahindra"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Contact Person</label>
+                  <input
+                    type="text"
+                    value={form.contact_person}
+                    onChange={(e) => setForm({ ...form, contact_person: e.target.value })}
+                    placeholder="Amit Kumar"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Industry</label>
+                  <input
+                    type="text"
+                    value={form.industry}
+                    onChange={(e) => setForm({ ...form, industry: e.target.value })}
+                    placeholder="IT & Software"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Phone</label>
+                  <input
+                    type="text"
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    placeholder="+919876543210"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">City</label>
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                    placeholder="Bengaluru"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Email</label>
+                <input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="hr@company.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+              <div className="flex space-x-3 pt-2">
+                <button type="button" onClick={() => setShowModal(false)} className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 font-bold rounded-xl text-xs">Cancel</button>
+                <button type="submit" className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl text-xs shadow-md">Save Client</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JobOpeningsView({ openings, clients, candidates, onAddOpening, onDeleteOpening, onUpdateStatus, onViewCandidate, showToast }: any) {
+  const [showModal, setShowModal] = useState(false);
+  const [matchModalOpening, setMatchModalOpening] = useState<JobOpening | null>(null);
+  const [matchResults, setMatchResults] = useState<any[] | null>(null);
+  const [matchingLoading, setMatchingLoading] = useState(false);
+
+  const [form, setForm] = useState({
+    clientId: clients[0]?.id || '',
+    title: '',
+    department: 'IT',
+    city: 'Bengaluru',
+    salary_range: '₹15L - ₹25L',
+    experience_required: '3-6 years',
+    vacancies: 2,
+    status: 'Open' as 'Open' | 'On hold' | 'Closed'
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.title.trim() || !form.clientId) {
+      showToast('Please select a client and enter a job title.');
+      return;
+    }
+    onAddOpening(form);
+    setForm({
+      clientId: clients[0]?.id || '',
+      title: '',
+      department: 'IT',
+      city: 'Bengaluru',
+      salary_range: '₹15L - ₹25L',
+      experience_required: '3-6 years',
+      vacancies: 2,
+      status: 'Open'
+    });
+    setShowModal(false);
+  };
+
+  const handleFindMatches = async (opening: JobOpening) => {
+    setMatchModalOpening(opening);
+    setMatchResults(null);
+    setMatchingLoading(true);
+    try {
+      const jobDesc = `Job Title: ${opening.title}, Department: ${opening.department}, Location: ${opening.city}, Experience: ${opening.experience_required}, Salary: ${opening.salary_range}`;
+      const res = await fetch('/api/match-job', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobDescription: jobDesc, candidates })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to match candidates');
+      setMatchResults(data);
+    } catch (err: any) {
+      console.error(err);
+      showToast(err.message || 'Error running AI match.');
+    } finally {
+      setMatchingLoading(false);
+    }
+  };
+
+  const handleAddToPipeline = async (cand: Candidate, openingTitle: string) => {
+    try {
+      const updated = {
+        ...cand,
+        status: 'Shortlisted',
+        tags: Array.from(new Set([...(cand.tags || []), openingTitle]))
+      };
+      await setDoc(doc(db, 'teams', 'default-team', 'candidates', cand.id), updated, { merge: true });
+      showToast(`Added ${cand.full_name} to pipeline for "${openingTitle}"!`);
+    } catch (e: any) {
+      console.error(e);
+      showToast('Error adding candidate to pipeline.');
+    }
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+        <div>
+          <h3 className="text-xl font-bold text-slate-950 dark:text-white">Job Openings & Placement Pipeline</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Create and manage job openings linked to client companies, find AI matches, and move candidates into pipeline.
+          </p>
+        </div>
+        <button
+          onClick={() => {
+            if (clients.length === 0) {
+              showToast('Please add a client first before creating job openings.');
+              return;
+            }
+            setShowModal(true);
+          }}
+          className="px-4 py-2.5 bg-blue-600 text-white font-bold rounded-xl text-xs shadow-md shadow-blue-500/20 hover:bg-blue-700 transition-all flex items-center space-x-2 shrink-0"
+        >
+          <Briefcase className="w-4 h-4" />
+          <span>Create Opening</span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4">
+        {openings.length === 0 ? (
+          <div className="py-16 text-center text-slate-500 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+            No job openings created yet.
+          </div>
+        ) : (
+          openings.map((opening: JobOpening) => {
+            const client = clients.find((cl: Client) => cl.id === opening.clientId);
+            return (
+              <div key={opening.id} className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                <div className="space-y-2 min-w-0 flex-1">
+                  <div className="flex items-center space-x-3">
+                    <h4 className="font-bold text-base text-slate-950 dark:text-white truncate">{opening.title}</h4>
+                    <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
+                      opening.status === 'Open' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' :
+                      opening.status === 'On hold' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300' :
+                      'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}>
+                      {opening.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-blue-600 dark:text-blue-400 font-semibold">
+                    Client: {client ? client.company_name : 'Unknown Client'} • {opening.department} • {opening.city}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400 pt-1">
+                    <span>Salary: <strong className="text-slate-800 dark:text-slate-200">{opening.salary_range}</strong></span>
+                    <span>Experience: <strong className="text-slate-800 dark:text-slate-200">{opening.experience_required}</strong></span>
+                    <span>Vacancies: <strong className="text-slate-800 dark:text-slate-200">{opening.vacancies}</strong></span>
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <select
+                    value={opening.status}
+                    onChange={(e) => onUpdateStatus(opening.id, e.target.value)}
+                    className="text-xs px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                  >
+                    <option value="Open">Open</option>
+                    <option value="On hold">On hold</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+
+                  <button
+                    onClick={() => handleFindMatches(opening)}
+                    className="px-3.5 py-2 bg-blue-600 text-white font-bold rounded-xl text-xs shadow-sm hover:bg-blue-700 flex items-center space-x-1.5"
+                  >
+                    <Target className="w-3.5 h-3.5" />
+                    <span>Find Matches</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (window.confirm('Delete this job opening?')) {
+                        onDeleteOpening(opening.id);
+                      }
+                    }}
+                    className="p-2 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 rounded-xl hover:bg-red-100"
+                    title="Delete Opening"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 md:p-8 shadow-2xl space-y-5 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between">
+              <h4 className="font-bold text-lg text-slate-950 dark:text-white">Create Job Opening</h4>
+              <button onClick={() => setShowModal(false)} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500"><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Client Company *</label>
+                <select
+                  value={form.clientId}
+                  onChange={(e) => setForm({ ...form, clientId: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold"
+                >
+                  {clients.map((cl: Client) => (
+                    <option key={cl.id} value={cl.id}>{cl.company_name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Job Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="Senior Full Stack Engineer"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Department</label>
+                  <select
+                    value={form.department}
+                    onChange={(e) => setForm({ ...form, department: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold"
+                  >
+                    <option value="IT">IT</option>
+                    <option value="Sales">Sales</option>
+                    <option value="Marketing">Marketing</option>
+                    <option value="HR">HR</option>
+                    <option value="Accounts & Finance">Accounts & Finance</option>
+                    <option value="Operations">Operations</option>
+                    <option value="Admin">Admin</option>
+                    <option value="Legal">Legal</option>
+                    <option value="Engineering">Engineering</option>
+                    <option value="Customer Support">Customer Support</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">City</label>
+                  <input
+                    type="text"
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                    placeholder="Bengaluru"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Salary Range</label>
+                  <input
+                    type="text"
+                    value={form.salary_range}
+                    onChange={(e) => setForm({ ...form, salary_range: e.target.value })}
+                    placeholder="₹15L - ₹25L"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Experience Req.</label>
+                  <input
+                    type="text"
+                    value={form.experience_required}
+                    onChange={(e) => setForm({ ...form, experience_required: e.target.value })}
+                    placeholder="3-6 years"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Vacancies</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={form.vacancies}
+                    onChange={(e) => setForm({ ...form, vacancies: Number(e.target.value) })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">Status</label>
+                  <select
+                    value={form.status}
+                    onChange={(e) => setForm({ ...form, status: e.target.value as any })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold"
+                  >
+                    <option value="Open">Open</option>
+                    <option value="On hold">On hold</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex space-x-3 pt-2">
+                <button type="button" onClick={() => setShowModal(false)} className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 font-bold rounded-xl text-xs">Cancel</button>
+                <button type="submit" className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl text-xs shadow-md">Create Opening</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {matchModalOpening && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full max-h-[85vh] overflow-y-auto shadow-2xl p-6 md:p-8 space-y-6 border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <h4 className="font-extrabold text-lg text-slate-950 dark:text-white">AI Candidate Matches for "{matchModalOpening.title}"</h4>
+                <p className="text-xs text-slate-500 mt-0.5">Ranked by Gemini AI based on vault candidates.</p>
+              </div>
+              <button onClick={() => setMatchModalOpening(null)} className="p-2 bg-slate-100 dark:bg-slate-800 rounded-xl"><X className="w-5 h-5" /></button>
+            </div>
+
+            {matchingLoading ? (
+              <div className="py-16 flex flex-col items-center justify-center space-y-3">
+                <RefreshCw className="w-8 h-8 text-blue-600 animate-spin" />
+                <p className="text-sm font-semibold text-slate-500">Evaluating candidates with Gemini AI...</p>
+              </div>
+            ) : matchResults ? (
+              <div className="space-y-3">
+                {matchResults
+                  .sort((a: any, b: any) => b.score - a.score)
+                  .map((m: any) => {
+                    const cand = candidates.find((c: Candidate) => c.id === m.candidate_id);
+                    if (!cand) return null;
+                    return (
+                      <div key={cand.id} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center space-x-3">
+                            <span onClick={() => onViewCandidate(cand)} className="font-bold text-sm text-slate-950 dark:text-white hover:text-blue-600 cursor-pointer truncate">
+                              {cand.full_name}
+                            </span>
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                              m.score >= 80 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' :
+                              m.score >= 60 ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300' :
+                              'bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                            }`}>
+                              Score: {m.score}%
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{m.reason}</p>
+                          <p className="text-[11px] text-slate-400">{cand.job_title || 'General'} • {cand.total_experience_years !== null ? `${cand.total_experience_years} yrs exp` : ''}</p>
+                        </div>
+                        <button
+                          onClick={() => handleAddToPipeline(cand, matchModalOpening.title)}
+                          className="px-3.5 py-2 bg-emerald-600 text-white font-bold rounded-xl text-xs shadow-sm hover:bg-emerald-700 shrink-0"
+                        >
+                          Add to Pipeline
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
