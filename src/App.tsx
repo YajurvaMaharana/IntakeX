@@ -3417,13 +3417,19 @@ function BulkUploadView({
               jsonParseFailed = true;
             }
 
+            const exactServerError =
+              data?.error ||
+              (data?.geminiMessage
+                ? `[${data?.geminiCode || res.status}${data?.geminiStatus ? ` ${data.geminiStatus}` : ''}] ${data.geminiMessage}`
+                : null);
+
             if (res.status === 429 || res.status === 503) {
               const statusLabel = res.status === 429 ? 'Rate limit (429)' : 'Service unavailable (503)';
               if (attempt < BULK_BACKOFF_SECONDS.length) {
                 const backoffSec = BULK_BACKOFF_SECONDS[attempt];
                 updateRow(row.id, {
                   status: 'processing',
-                  reason: `${statusLabel} — retrying in ${backoffSec}s (retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length})`
+                  reason: `${exactServerError || statusLabel} — retrying in ${backoffSec}s (retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length})`
                 });
                 await waitWithCountdown(
                   backoffSec,
@@ -3435,12 +3441,12 @@ function BulkUploadView({
                 });
                 continue;
               }
-              failureReason = `${statusLabel} — exceeded ${BULK_BACKOFF_SECONDS.length} retries`;
+              failureReason = exactServerError || `${statusLabel} — exceeded ${BULK_BACKOFF_SECONDS.length} retries`;
               break;
             }
 
             if (res.status === 413 || data?.errorCode === 'file_too_large') {
-              failureReason = data?.error || 'File too large (max 3 MB)';
+              failureReason = exactServerError || 'File too large (max 3 MB)';
               break;
             }
 
@@ -3452,16 +3458,14 @@ function BulkUploadView({
             }
 
             if (!res.ok) {
-              if (data?.errorCode === 'invalid_json') {
+              if (exactServerError) {
+                failureReason = exactServerError;
+              } else if (data?.errorCode === 'invalid_json') {
                 failureReason = 'Invalid JSON returned by parser';
               } else if (data?.errorCode === 'unreadable_file') {
-                failureReason = data?.error || 'Unreadable file';
-              } else if (data?.errorCode === 'rate_limit') {
-                failureReason = 'Rate limit (429)';
-              } else if (data?.errorCode === 'service_unavailable') {
-                failureReason = 'Service unavailable (503)';
+                failureReason = 'Unreadable file';
               } else {
-                failureReason = data?.error || `Parse failed (HTTP ${res.status})`;
+                failureReason = `Parse failed (HTTP ${res.status})`;
               }
               break;
             }
@@ -3790,15 +3794,15 @@ function BulkUploadView({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 max-w-md">
                         <span
-                          className={
+                          className={`break-words whitespace-pre-wrap ${
                             row.status === 'failed'
                               ? 'text-red-600 dark:text-red-400 font-medium'
                               : row.status === 'duplicate'
                                 ? 'text-amber-700 dark:text-amber-300'
                                 : 'text-slate-600 dark:text-slate-400'
-                          }
+                          }`}
                         >
                           {row.reason || '—'}
                         </span>

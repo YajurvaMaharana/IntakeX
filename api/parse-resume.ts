@@ -1,8 +1,11 @@
 import { Type } from '@google/genai';
 import {
+  GEMINI_MODELS,
   MAX_RESUME_FILE_BYTES,
+  extractGeminiErrorDetails,
   extractRetryAfterSeconds,
-  generateWithFallback,
+  formatGeminiError,
+  generateWithRetryAndFallback,
   getGeminiClient,
   isRateLimitError,
   isServiceUnavailableError,
@@ -129,9 +132,8 @@ OUTPUT JSON SCHEMA:
       contents = [{ text: `${prompt}\n\nRESUME TEXT:\n${resumeText}` }];
     }
 
-    const response = await generateWithFallback(
+    const response = await generateWithRetryAndFallback(
       ai,
-      ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
       contents,
       {
         responseMimeType: 'application/json',
@@ -190,6 +192,12 @@ OUTPUT JSON SCHEMA:
           required: ['confidence', 'skills', 'tools', 'certifications', 'languages', 'missing_fields']
         },
         temperature: 0.1
+      },
+      {
+        primaryModel: GEMINI_MODELS.primary,
+        fallbackModel: GEMINI_MODELS.fallback,
+        primaryRetries: 2,
+        retryDelaysMs: [2000, 4000]
       }
     );
 
@@ -245,30 +253,24 @@ OUTPUT JSON SCHEMA:
 
     return sendJson(res, 200, parsedData);
   } catch (err: any) {
-    if (isRateLimitError(err)) {
-      const retryAfterSeconds = extractRetryAfterSeconds(err);
-      return sendJson(res, 429, {
-        error: `Rate limit exceeded (429). Retry in ${retryAfterSeconds}s.`,
-        errorCode: 'rate_limit',
-        retryAfterSeconds
-      });
-    }
-    if (isServiceUnavailableError(err)) {
-      return sendJson(res, 503, {
-        error: 'Service temporarily unavailable (503).',
-        errorCode: 'service_unavailable'
-      });
-    }
-    if (isUnreadableDocumentError(err)) {
-      return sendJson(res, 422, {
-        error: 'Unreadable file — unsupported or corrupted document.',
-        errorCode: 'unreadable_file'
-      });
-    }
     console.error('Error parsing resume:', err);
-    return sendJson(res, 500, {
-      error: err?.message || 'Failed to parse resume.',
-      errorCode: 'parse_error'
+    const details = extractGeminiErrorDetails(err);
+    const errorCode = isRateLimitError(err)
+      ? 'rate_limit'
+      : isServiceUnavailableError(err)
+        ? 'service_unavailable'
+        : isUnreadableDocumentError(err)
+          ? 'unreadable_file'
+          : 'parse_error';
+
+    return sendJson(res, details.httpStatus, {
+      error: formatGeminiError(details),
+      geminiStatus: details.geminiStatus,
+      geminiCode: details.httpStatus,
+      geminiMessage: details.geminiMessage,
+      ...(details.model ? { model: details.model } : {}),
+      errorCode,
+      ...(isRateLimitError(err) ? { retryAfterSeconds: extractRetryAfterSeconds(err) } : {})
     });
   }
 }

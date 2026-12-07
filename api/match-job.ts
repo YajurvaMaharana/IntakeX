@@ -1,6 +1,9 @@
 import {
+  GEMINI_MODELS,
+  extractGeminiErrorDetails,
   extractRetryAfterSeconds,
-  generateWithFallback,
+  formatGeminiError,
+  generateWithRetryAndFallback,
   getGeminiClient,
   isRateLimitError,
   isServiceUnavailableError,
@@ -74,13 +77,18 @@ ${JSON.stringify(
 )}
 `;
 
-    const response = await generateWithFallback(
+    const response = await generateWithRetryAndFallback(
       ai,
-      ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
       prompt,
       {
         responseMimeType: 'application/json',
         temperature: 0.2
+      },
+      {
+        primaryModel: GEMINI_MODELS.primary,
+        fallbackModel: GEMINI_MODELS.fallback,
+        primaryRetries: 2,
+        retryDelaysMs: [2000, 4000]
       }
     );
 
@@ -94,24 +102,22 @@ ${JSON.stringify(
 
     return sendJson(res, 200, parsed.data);
   } catch (err: any) {
-    if (isRateLimitError(err)) {
-      const retryAfterSeconds = extractRetryAfterSeconds(err);
-      return sendJson(res, 429, {
-        error: `Rate limit exceeded (429). Please retry in ${retryAfterSeconds}s.`,
-        errorCode: 'rate_limit',
-        retryAfterSeconds
-      });
-    }
-    if (isServiceUnavailableError(err)) {
-      return sendJson(res, 503, {
-        error: 'Service temporarily unavailable (503). Please try again shortly.',
-        errorCode: 'service_unavailable'
-      });
-    }
     console.error('Error matching job:', err);
-    return sendJson(res, 500, {
-      error: err?.message || 'Failed to match job description.',
-      errorCode: 'match_error'
+    const details = extractGeminiErrorDetails(err);
+    const errorCode = isRateLimitError(err)
+      ? 'rate_limit'
+      : isServiceUnavailableError(err)
+        ? 'service_unavailable'
+        : 'match_error';
+
+    return sendJson(res, details.httpStatus, {
+      error: formatGeminiError(details),
+      geminiStatus: details.geminiStatus,
+      geminiCode: details.httpStatus,
+      geminiMessage: details.geminiMessage,
+      ...(details.model ? { model: details.model } : {}),
+      errorCode,
+      ...(isRateLimitError(err) ? { retryAfterSeconds: extractRetryAfterSeconds(err) } : {})
     });
   }
 }

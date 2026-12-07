@@ -1,7 +1,10 @@
 import { Type } from '@google/genai';
 import {
+  GEMINI_MODELS,
+  extractGeminiErrorDetails,
   extractRetryAfterSeconds,
-  generateWithFallback,
+  formatGeminiError,
+  generateWithRetryAndFallback,
   getGeminiClient,
   isRateLimitError,
   isServiceUnavailableError,
@@ -64,9 +67,8 @@ Rules:
 - tag: if the user mentions one of the existing tags (${tagsList || 'Urgent, Walk-in, Referral'}), return that exact tag; otherwise null.
 - explanation: a concise 1-sentence summary of the filters applied.`;
 
-    const response = await generateWithFallback(
+    const response = await generateWithRetryAndFallback(
       ai,
-      ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
       `Parse this candidate search query into filters:\n"${query.trim()}"`,
       {
         systemInstruction,
@@ -119,6 +121,12 @@ Rules:
           },
           required: ['keywords', 'explanation']
         }
+      },
+      {
+        primaryModel: GEMINI_MODELS.primary,
+        fallbackModel: GEMINI_MODELS.fallback,
+        primaryRetries: 2,
+        retryDelaysMs: [2000, 4000]
       }
     );
 
@@ -132,24 +140,22 @@ Rules:
 
     return sendJson(res, 200, parsed.data);
   } catch (err: any) {
-    if (isRateLimitError(err)) {
-      const retryAfterSeconds = extractRetryAfterSeconds(err);
-      return sendJson(res, 429, {
-        error: `Rate limit exceeded (429). Please retry in ${retryAfterSeconds}s.`,
-        errorCode: 'rate_limit',
-        retryAfterSeconds
-      });
-    }
-    if (isServiceUnavailableError(err)) {
-      return sendJson(res, 503, {
-        error: 'Service temporarily unavailable (503). Please try again shortly.',
-        errorCode: 'service_unavailable'
-      });
-    }
     console.error('Error parsing natural language search:', err);
-    return sendJson(res, 500, {
-      error: err?.message || 'Failed to run natural-language search.',
-      errorCode: 'search_error'
+    const details = extractGeminiErrorDetails(err);
+    const errorCode = isRateLimitError(err)
+      ? 'rate_limit'
+      : isServiceUnavailableError(err)
+        ? 'service_unavailable'
+        : 'search_error';
+
+    return sendJson(res, details.httpStatus, {
+      error: formatGeminiError(details),
+      geminiStatus: details.geminiStatus,
+      geminiCode: details.httpStatus,
+      geminiMessage: details.geminiMessage,
+      ...(details.model ? { model: details.model } : {}),
+      errorCode,
+      ...(isRateLimitError(err) ? { retryAfterSeconds: extractRetryAfterSeconds(err) } : {})
     });
   }
 }

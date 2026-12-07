@@ -1,6 +1,18 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
+
+export const GEMINI_MODELS = {
+  primary: 'gemini-3.5-flash-lite',
+  fallback: 'gemini-3.1-flash-lite'
+} as const;
 
 export const MAX_RESUME_FILE_BYTES = 3 * 1024 * 1024; // 3 MB per file (stays safely within Vercel's ~4.5 MB body limit after base64 encoding)
+
+export interface GeminiErrorDetails {
+  httpStatus: number;
+  geminiStatus: string;
+  geminiMessage: string;
+  model?: string;
+}
 
 export function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -17,10 +29,14 @@ export function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function isRateLimitError(err: any): boolean {
   const status = err?.status ?? err?.code ?? err?.error?.code;
   const msg = String(err?.message || '');
-  return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
+  return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota');
 }
 
 export function isServiceUnavailableError(err: any): boolean {
@@ -58,35 +74,156 @@ export function extractRetryAfterSeconds(err: any): number {
   return 15;
 }
 
+export function extractGeminiErrorDetails(err: any): GeminiErrorDetails {
+  const rawMsg = typeof err?.message === 'string' ? err.message.trim() : String(err || 'Unknown Gemini API error');
+  let parsedError: any = err?.error && typeof err.error === 'object' ? err.error : null;
+
+  if (!parsedError && rawMsg) {
+    const jsonStart = rawMsg.indexOf('{');
+    if (jsonStart !== -1) {
+      try {
+        const candidate = JSON.parse(rawMsg.slice(jsonStart));
+        if (candidate?.error && typeof candidate.error === 'object') {
+          parsedError = candidate.error;
+        } else if (candidate && typeof candidate === 'object' && (candidate.message || candidate.status || candidate.code)) {
+          parsedError = candidate;
+        }
+      } catch {
+        // Not valid JSON; keep rawMsg
+      }
+    }
+  }
+
+  const candidateCodes = [parsedError?.code, err?.status, err?.code, err?.statusCode];
+  let httpStatus = 500;
+  for (const c of candidateCodes) {
+    const num = Number(c);
+    if (Number.isInteger(num) && num >= 400 && num <= 599) {
+      httpStatus = num;
+      break;
+    }
+  }
+  if (httpStatus === 500) {
+    if (isRateLimitError(err)) httpStatus = 429;
+    else if (isServiceUnavailableError(err)) httpStatus = 503;
+    else if (isUnreadableDocumentError(err)) httpStatus = 400;
+  }
+
+  const defaultStatusMap: Record<number, string> = {
+    400: 'INVALID_ARGUMENT',
+    401: 'UNAUTHENTICATED',
+    403: 'PERMISSION_DENIED',
+    404: 'NOT_FOUND',
+    429: 'RESOURCE_EXHAUSTED',
+    500: 'INTERNAL',
+    503: 'UNAVAILABLE',
+    504: 'DEADLINE_EXCEEDED'
+  };
+
+  const geminiStatus =
+    (typeof parsedError?.status === 'string' && parsedError.status.trim()) ||
+    (typeof err?.statusText === 'string' && err.statusText.trim()) ||
+    defaultStatusMap[httpStatus] ||
+    `HTTP_${httpStatus}`;
+
+  const geminiMessage =
+    (typeof parsedError?.message === 'string' && parsedError.message.trim()) ||
+    rawMsg ||
+    'Gemini API request failed.';
+
+  const model = typeof err?.model === 'string' && err.model.trim() ? err.model.trim() : undefined;
+
+  return {
+    httpStatus,
+    geminiStatus,
+    geminiMessage,
+    model
+  };
+}
+
+export function formatGeminiError(details: GeminiErrorDetails): string {
+  const prefix = `[${details.httpStatus} ${details.geminiStatus}]`;
+  const modelTag = details.model ? ` (${details.model})` : '';
+  return `${prefix}${modelTag} ${details.geminiMessage}`;
+}
+
+export interface GenerateWithRetryOptions {
+  primaryModel?: string;
+  fallbackModel?: string;
+  primaryRetries?: number;
+  retryDelaysMs?: number[];
+}
+
+export async function generateWithRetryAndFallback(
+  ai: GoogleGenAI,
+  contents: any,
+  baseConfig: Record<string, any>,
+  options: GenerateWithRetryOptions = {}
+) {
+  const primaryModel = options.primaryModel ?? GEMINI_MODELS.primary;
+  const fallbackModel = options.fallbackModel ?? GEMINI_MODELS.fallback;
+  const primaryRetries = options.primaryRetries ?? 2;
+  const retryDelaysMs = options.retryDelaysMs ?? [2000, 4000];
+
+  let lastRetryableErr: any = null;
+
+  // Attempt primary model: initial attempt + up to `primaryRetries` retries on 429 or 503
+  for (let attempt = 0; attempt <= primaryRetries; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: primaryModel,
+        contents,
+        config: { ...baseConfig }
+      });
+    } catch (err: any) {
+      if (err && typeof err === 'object') {
+        err.model = primaryModel;
+      }
+      if (isRateLimitError(err) || isServiceUnavailableError(err)) {
+        lastRetryableErr = err;
+        if (attempt < primaryRetries) {
+          const delayMs = retryDelaysMs[attempt] ?? 2000;
+          await sleep(delayMs);
+          continue;
+        }
+        break;
+      }
+      throw err;
+    }
+  }
+
+  // Fallback: retry once with fallbackModel if primary exhausted retries on 429 or 503
+  if (fallbackModel && fallbackModel !== primaryModel) {
+    try {
+      return await ai.models.generateContent({
+        model: fallbackModel,
+        contents,
+        config: { ...baseConfig }
+      });
+    } catch (fallbackErr: any) {
+      if (fallbackErr && typeof fallbackErr === 'object') {
+        fallbackErr.model = fallbackModel;
+      }
+      throw fallbackErr;
+    }
+  }
+
+  throw lastRetryableErr;
+}
+
 export async function generateWithFallback(
   ai: GoogleGenAI,
   models: string[],
   contents: any,
   baseConfig: Record<string, any>
 ) {
-  let lastRetryableErr: any = null;
-  for (const model of models) {
-    try {
-      const config = { ...baseConfig };
-      if (model === 'gemini-4-hydrogen') {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      } else {
-        delete config.thinkingConfig;
-      }
-      return await ai.models.generateContent({
-        model,
-        contents,
-        config
-      });
-    } catch (err: any) {
-      if (isRateLimitError(err) || isServiceUnavailableError(err)) {
-        lastRetryableErr = err;
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastRetryableErr;
+  const [primaryModel = GEMINI_MODELS.primary, fallbackModel = GEMINI_MODELS.fallback] = models;
+  return generateWithRetryAndFallback(ai, contents, baseConfig, {
+    primaryModel,
+    fallbackModel,
+    primaryRetries: 2,
+    retryDelaysMs: [2000, 4000]
+  });
 }
 
 export function sendJson(res: any, statusCode: number, payload: unknown): void {
