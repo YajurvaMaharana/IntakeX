@@ -2715,9 +2715,17 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
     summary: ''
   });
 
+  const MAX_SINGLE_FILE_BYTES = 3 * 1024 * 1024;
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+      const selected = e.target.files[0];
+      if (selected.size > MAX_SINGLE_FILE_BYTES) {
+        setFile(null);
+        setError(`File too large (${formatFileSize(selected.size)} — max 3 MB). Please compress the file or upload a smaller resume.`);
+        return;
+      }
+      setFile(selected);
       setError(null);
     }
   };
@@ -2732,6 +2740,9 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
       if (activeMode === 'upload') {
         if (!file) {
           throw new Error('Please select a resume file (PDF, DOCX, or image).');
+        }
+        if (file.size > MAX_SINGLE_FILE_BYTES) {
+          throw new Error(`File too large (${formatFileSize(file.size)} — max 3 MB). Please compress the file or upload a smaller resume.`);
         }
         const lowerName = file.name.toLowerCase();
         const inferredMime =
@@ -2788,10 +2799,7 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
         body: JSON.stringify(bodyData)
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to parse resume');
-      }
+      const data = await parseApiJsonResponse(res, 'Failed to parse resume.');
 
       const candId = `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
       const uploadedResumeUrl = activeMode === 'upload' && file
@@ -2945,7 +2953,7 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
                 </div>
                 <div>
                   <span className="text-sm font-bold text-slate-950 dark:text-white">Click to upload resume</span>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF, DOCX, TXT or Scanned Image</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF, DOCX, TXT or Scanned Image (max 3 MB)</p>
                 </div>
                 {file && (
                   <span className="inline-flex items-center px-3 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-full text-xs font-semibold">
@@ -3169,13 +3177,40 @@ interface BulkFileResult {
   reason?: string;
 }
 
-const BULK_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const BULK_MAX_FILE_BYTES = 3 * 1024 * 1024;
 const BULK_QUEUE_DELAY_MS = 3000;
 const BULK_BACKOFF_SECONDS = [5, 10, 20, 40];
 
 function formatFileSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function parseApiJsonResponse(res: Response, fallbackMessage: string): Promise<any> {
+  if (res.status === 413) {
+    try {
+      const errData = await res.json();
+      throw new Error(errData?.error || 'File too large (max 3 MB). Please compress or upload a smaller file.');
+    } catch (e: any) {
+      if (e instanceof Error && e.message && !e.message.toLowerCase().includes('json')) {
+        throw e;
+      }
+      throw new Error('File too large (max 3 MB). Please compress or upload a smaller file.');
+    }
+  }
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {
+    if (!res.ok) {
+      throw new Error(`${fallbackMessage} (HTTP ${res.status})`);
+    }
+    throw new Error('Invalid JSON response returned by server.');
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || `${fallbackMessage} (HTTP ${res.status})`);
+  }
+  return data;
 }
 
 function BulkUploadView({
@@ -3208,7 +3243,7 @@ function BulkUploadView({
           candidateName: null,
           candidateEmail: null,
           reason: file.size > BULK_MAX_FILE_BYTES
-            ? `File too large (${formatFileSize(file.size)} — max 10 MB)`
+            ? `File too large (${formatFileSize(file.size)} — max 3 MB)`
             : 'Queued'
         }))
       );
@@ -3282,12 +3317,12 @@ function BulkUploadView({
         setProgress({ current: i + 1, total: targetRows.length });
         updateRow(row.id, { status: 'processing', reason: 'Parsing resume...' });
 
-        // 1. Reject files over 10 MB immediately with clear reason
+        // 1. Reject files over 3 MB immediately with clear reason
         if (file.size > BULK_MAX_FILE_BYTES) {
           failedCount += 1;
           updateRow(row.id, {
             status: 'failed',
-            reason: `File too large (${formatFileSize(file.size)} — max 10 MB)`
+            reason: `File too large (${formatFileSize(file.size)} — max 3 MB)`
           });
           continue;
         }
@@ -3405,7 +3440,7 @@ function BulkUploadView({
             }
 
             if (res.status === 413 || data?.errorCode === 'file_too_large') {
-              failureReason = data?.error || 'File too large (max 10 MB)';
+              failureReason = data?.error || 'File too large (max 3 MB)';
               break;
             }
 
@@ -3582,7 +3617,7 @@ function BulkUploadView({
           <div>
             <h3 className="text-xl font-bold text-slate-950 dark:text-white">Bulk Resume Upload & Parsing</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Files are queued one at a time (max 10 MB per file) with automatic rate-limit retries and duplicate email skipping.
+              Files are queued one at a time (max 3 MB per file) with automatic rate-limit retries and duplicate email skipping.
             </p>
           </div>
           {importedTotal > 0 && !uploading && (
@@ -3620,7 +3655,7 @@ function BulkUploadView({
             </div>
             <div>
               <span className="text-sm font-bold text-slate-950 dark:text-white">Select multiple resume files</span>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF, DOCX, TXT, or image files (max 10 MB each)</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF, DOCX, TXT, or image files (max 3 MB each)</p>
             </div>
             {results.length > 0 && (
               <span className="inline-flex items-center px-3 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-full text-xs font-semibold">
@@ -3800,15 +3835,22 @@ function MatchJobView({ candidates, onViewCandidate }: { candidates: Candidate[]
     setLoading(true);
     setError(null);
     try {
+      const slimCandidates = candidates.map((c) => ({
+        id: c.id,
+        full_name: c.full_name,
+        job_title: c.job_title,
+        department: c.department,
+        seniority: c.seniority,
+        total_experience_years: c.total_experience_years,
+        skills: c.skills,
+        summary: c.summary
+      }));
       const res = await fetch('/api/match-job', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobDescription: jobDesc, candidates })
+        body: JSON.stringify({ jobDescription: jobDesc, candidates: slimCandidates })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to match job description');
-      }
+      const data = await parseApiJsonResponse(res, 'Failed to match job description.');
       setMatches(data);
     } catch (err: any) {
       console.error(err);
@@ -4045,10 +4087,7 @@ function AllCandidatesView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: nlQuery.trim(), availableTags: allTags })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Natural-language search failed');
-      }
+      const data = await parseApiJsonResponse(res, 'Natural-language search failed.');
       setSearchQuery('');
       setSelectedDept(data.department || 'all');
       setSelectedSeniority(data.seniority || 'all');
@@ -5184,13 +5223,22 @@ function JobOpeningsView({ openings, clients, candidates, pipelineEntries, onAdd
     setMatchingLoading(true);
     try {
       const jobDesc = `Job Title: ${opening.title}, Department: ${opening.department}, Location: ${opening.city}, Experience: ${opening.experience_required}, Salary: ${opening.salary_range}`;
+      const slimCandidates = candidates.map((c: Candidate) => ({
+        id: c.id,
+        full_name: c.full_name,
+        job_title: c.job_title,
+        department: c.department,
+        seniority: c.seniority,
+        total_experience_years: c.total_experience_years,
+        skills: c.skills,
+        summary: c.summary
+      }));
       const res = await fetch('/api/match-job', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobDescription: jobDesc, candidates })
+        body: JSON.stringify({ jobDescription: jobDesc, candidates: slimCandidates })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to match candidates');
+      const data = await parseApiJsonResponse(res, 'Failed to match candidates.');
       setMatchResults(data);
     } catch (err: any) {
       console.error(err);

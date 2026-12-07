@@ -1,0 +1,19 @@
+{
+  "functions": {
+    "api/parse-resume.ts": {
+      "maxDuration": 60
+    },
+    "api/match-job.ts": {
+      "maxDuration": 60
+    },
+    "api/nl-search.ts": {
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
