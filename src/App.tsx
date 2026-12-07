@@ -2139,12 +2139,14 @@ export default function App() {
             <AddCandidateView teamId={activeTeamId} onCandidateAdded={handleAttemptAddCandidate} />
           )}
           {activeTab === 'bulk' && (
-            <BulkUploadView teamId={activeTeamId} onCandidatesAdded={async (newCands) => {
-              const userId = firebaseUser?.uid;
-              if (!userId || !activeTeamId) return;
-              let savedCount = 0;
-              let failedCount = 0;
-              for (const c of newCands) {
+            <BulkUploadView
+              teamId={activeTeamId}
+              existingCandidates={candidates}
+              onCandidateImported={async (c) => {
+                const userId = firebaseUser?.uid;
+                if (!userId || !activeTeamId) {
+                  throw new Error('Not signed in to an active team.');
+                }
                 const toSave = sanitizeCandidateForWrite(
                   { ...c, status: 'New', notes: '', userId },
                   c.id,
@@ -2152,23 +2154,27 @@ export default function App() {
                 );
                 try {
                   await setDoc(doc(db, 'teams', activeTeamId, 'candidates', toSave.id), toSave);
-                  savedCount += 1;
                 } catch (e: any) {
-                  failedCount += 1;
                   logFirestoreError(e, OperationType.CREATE, `teams/${activeTeamId}/candidates/${toSave.id}`);
+                  throw new Error(e?.message || 'Failed to save candidate to database.');
                 }
-              }
-              if (savedCount > 0) {
-                showToast(
-                  failedCount > 0
-                    ? `Imported ${savedCount} candidates (${failedCount} failed to save).`
-                    : `Successfully bulk imported ${savedCount} candidates!`
-                );
-                setActiveTab('all');
-              } else {
-                showToast('Error saving bulk imported candidates.');
-              }
-            }} />
+              }}
+              onBatchFinished={(summary) => {
+                if (summary.imported > 0) {
+                  const extras: string[] = [];
+                  if (summary.duplicates > 0) extras.push(`${summary.duplicates} duplicate skipped`);
+                  if (summary.failed > 0) extras.push(`${summary.failed} failed`);
+                  showToast(
+                    extras.length > 0
+                      ? `Imported ${summary.imported} candidates (${extras.join(', ')}).`
+                      : `Successfully bulk imported ${summary.imported} candidates!`
+                  );
+                } else if (summary.duplicates > 0 && summary.failed === 0) {
+                  showToast(`All ${summary.duplicates} files were skipped as duplicates.`);
+                }
+              }}
+              onViewVault={() => setActiveTab('all')}
+            />
           )}
           {activeTab === 'match' && (
             <MatchJobView candidates={candidates} onViewCandidate={(c) => setSelectedCandidate(c)} />
@@ -2727,11 +2733,34 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
         if (!file) {
           throw new Error('Please select a resume file (PDF, DOCX, or image).');
         }
-        const mimeType = file.type || 'application/pdf';
-        if (file.name.endsWith('.docx') || mimeType.includes('wordprocessingml')) {
+        const lowerName = file.name.toLowerCase();
+        const inferredMime =
+          file.type ||
+          (lowerName.endsWith('.pdf')
+            ? 'application/pdf'
+            : lowerName.endsWith('.png')
+              ? 'image/png'
+              : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+                ? 'image/jpeg'
+                : lowerName.endsWith('.webp')
+                  ? 'image/webp'
+                  : lowerName.endsWith('.txt')
+                    ? 'text/plain'
+                    : 'application/pdf');
+
+        if (lowerName.endsWith('.docx') || inferredMime.includes('wordprocessingml')) {
           const arrayBuffer = await file.arrayBuffer();
           const result = await mammoth.extractRawText({ arrayBuffer });
+          if (!result.value || !result.value.trim()) {
+            throw new Error('No readable text found in this DOCX file. Try converting it to PDF or pasting the text.');
+          }
           bodyData = { resumeText: result.value };
+        } else if (lowerName.endsWith('.txt') || inferredMime === 'text/plain') {
+          const textContent = await file.text();
+          if (!textContent.trim()) {
+            throw new Error('The uploaded text file is empty.');
+          }
+          bodyData = { resumeText: textContent };
         } else {
           const reader = new FileReader();
           const base64Promise = new Promise((resolve, reject) => {
@@ -2744,7 +2773,7 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
             reader.readAsDataURL(file);
           });
           const base64 = await base64Promise;
-          bodyData = { fileBase64: base64, mimeType };
+          bodyData = { fileBase64: base64, mimeType: inferredMime };
         }
       } else if (activeMode === 'paste') {
         if (!pasteText.trim()) {
@@ -2769,9 +2798,13 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
         ? await uploadResumeToTeamStorage(teamId, candId, file)
         : undefined;
 
+      const fallbackFileName = file?.name
+        ? file.name.replace(/\.[^/.]+$/, '').replace(/[_\-]+/g, ' ').trim()
+        : '';
+
       const newCand: Candidate = {
         id: candId,
-        full_name: data.full_name || 'Unnamed Candidate',
+        full_name: data.full_name || fallbackFileName || 'Unnamed Candidate',
         email: data.email || null,
         phone: data.phone || null,
         linkedin: data.linkedin || null,
@@ -3127,123 +3160,441 @@ function AddCandidateView({ teamId, onCandidateAdded }: { teamId: string | null;
   );
 }
 
-function BulkUploadView({ teamId, onCandidatesAdded }: { teamId: string | null; onCandidatesAdded: (cands: Candidate[]) => Promise<void> }) {
-  const [files, setFiles] = useState<File[]>([]);
+interface BulkFileResult {
+  id: string;
+  file: File;
+  status: 'pending' | 'processing' | 'imported' | 'duplicate' | 'failed';
+  candidateName?: string | null;
+  candidateEmail?: string | null;
+  reason?: string;
+}
+
+const BULK_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const BULK_QUEUE_DELAY_MS = 3000;
+const BULK_BACKOFF_SECONDS = [5, 10, 20, 40];
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function BulkUploadView({
+  teamId,
+  existingCandidates,
+  onCandidateImported,
+  onBatchFinished,
+  onViewVault
+}: {
+  teamId: string | null;
+  existingCandidates: Candidate[];
+  onCandidateImported: (cand: Candidate) => Promise<void>;
+  onBatchFinished: (summary: { imported: number; duplicates: number; failed: number }) => void;
+  onViewVault: () => void;
+}) {
+  const [results, setResults] = useState<BulkFileResult[]>([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [statusHint, setStatusHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleFilesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
-      setFiles(Array.from(e.target.files));
+      const selected = Array.from(e.target.files);
+      setResults(
+        selected.map((file, idx) => ({
+          id: `bulk-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          file,
+          status: 'pending',
+          candidateName: null,
+          candidateEmail: null,
+          reason: file.size > BULK_MAX_FILE_BYTES
+            ? `File too large (${formatFileSize(file.size)} — max 10 MB)`
+            : 'Queued'
+        }))
+      );
+      setProgress({ current: 0, total: selected.length });
+      setStatusHint(null);
       setError(null);
     }
   };
 
-  const handleBulkUpload = async () => {
-    if (files.length === 0) return;
+  const updateRow = (rowId: string, patch: Partial<BulkFileResult>) => {
+    setResults((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
+  };
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const waitWithCountdown = async (seconds: number, label: string) => {
+    for (let remaining = seconds; remaining > 0; remaining--) {
+      setStatusHint(`${label} (${remaining}s)...`);
+      await sleep(1000);
+    }
+    setStatusHint(null);
+  };
+
+  const runQueue = async (targetRows: BulkFileResult[]) => {
+    if (targetRows.length === 0) return;
+
     setUploading(true);
-    setProgress({ current: 0, total: files.length });
+    setProgress({ current: 0, total: targetRows.length });
+    setStatusHint(null);
     setError(null);
 
-    const parsedResults: Candidate[] = [];
+    // Track existing candidate emails plus any newly imported emails in this session
+    const knownEmails = new Set<string>();
+    existingCandidates.forEach((c) => {
+      if (c.email && c.email.trim()) {
+        knownEmails.add(c.email.trim().toLowerCase());
+      }
+    });
+    results.forEach((r) => {
+      if (r.status === 'imported' && r.candidateEmail) {
+        knownEmails.add(r.candidateEmail.trim().toLowerCase());
+      }
+    });
+
+    // Reset target rows to pending before starting
+    const targetIdSet = new Set(targetRows.map((r) => r.id));
+    setResults((prev) =>
+      prev.map((row) =>
+        targetIdSet.has(row.id)
+          ? { ...row, status: 'pending', reason: 'Queued' }
+          : row
+      )
+    );
+
+    let importedCount = 0;
+    let duplicateCount = 0;
+    let failedCount = 0;
 
     try {
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        setProgress({ current: i + 1, total: files.length });
+      // Strict concurrency-1 sequential queue with 3-second delay between files
+      for (let i = 0; i < targetRows.length; i++) {
+        const row = targetRows[i];
+        const file = row.file;
 
+        if (i > 0) {
+          setStatusHint(`Waiting 3s before next file (${i + 1} of ${targetRows.length})...`);
+          await sleep(BULK_QUEUE_DELAY_MS);
+          setStatusHint(null);
+        }
+
+        setProgress({ current: i + 1, total: targetRows.length });
+        updateRow(row.id, { status: 'processing', reason: 'Parsing resume...' });
+
+        // 1. Reject files over 10 MB immediately with clear reason
+        if (file.size > BULK_MAX_FILE_BYTES) {
+          failedCount += 1;
+          updateRow(row.id, {
+            status: 'failed',
+            reason: `File too large (${formatFileSize(file.size)} — max 10 MB)`
+          });
+          continue;
+        }
+
+        // 2. Read file content
+        let bodyData: any = {};
         try {
-          let bodyData: any = {};
-          const mimeType = file.type || 'application/pdf';
-          if (file.name.endsWith('.docx') || mimeType.includes('wordprocessingml')) {
+          const lowerName = file.name.toLowerCase();
+          const inferredMime =
+            file.type ||
+            (lowerName.endsWith('.pdf')
+              ? 'application/pdf'
+              : lowerName.endsWith('.png')
+                ? 'image/png'
+                : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+                  ? 'image/jpeg'
+                  : lowerName.endsWith('.webp')
+                    ? 'image/webp'
+                    : lowerName.endsWith('.txt')
+                      ? 'text/plain'
+                      : 'application/pdf');
+
+          if (lowerName.endsWith('.docx') || inferredMime.includes('wordprocessingml')) {
             const arrayBuffer = await file.arrayBuffer();
             const result = await mammoth.extractRawText({ arrayBuffer });
+            if (!result.value || !result.value.trim()) {
+              failedCount += 1;
+              updateRow(row.id, {
+                status: 'failed',
+                reason: 'Unreadable file — no readable text found in DOCX'
+              });
+              continue;
+            }
             bodyData = { resumeText: result.value };
+          } else if (lowerName.endsWith('.txt') || inferredMime === 'text/plain') {
+            const textContent = await file.text();
+            if (!textContent.trim()) {
+              failedCount += 1;
+              updateRow(row.id, {
+                status: 'failed',
+                reason: 'Unreadable file — text file is empty'
+              });
+              continue;
+            }
+            bodyData = { resumeText: textContent };
           } else {
-            const reader = new FileReader();
-            const base64Promise = new Promise((resolve, reject) => {
+            const base64 = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
               reader.onload = () => {
-                const resStr = reader.result as string;
-                const base64 = resStr.split(',')[1] || resStr;
-                resolve(base64);
+                const resStr = String(reader.result || '');
+                resolve(resStr.split(',')[1] || resStr);
               };
-              reader.onerror = reject;
+              reader.onerror = () => reject(new Error('Could not read file from disk'));
               reader.readAsDataURL(file);
             });
-            const base64 = await base64Promise;
-            bodyData = { fileBase64: base64, mimeType };
+            if (!base64) {
+              failedCount += 1;
+              updateRow(row.id, {
+                status: 'failed',
+                reason: 'Unreadable file — empty file content'
+              });
+              continue;
+            }
+            bodyData = { fileBase64: base64, mimeType: inferredMime };
           }
-
-          const res = await fetch('/api/parse-resume', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyData)
+        } catch (readErr: any) {
+          failedCount += 1;
+          updateRow(row.id, {
+            status: 'failed',
+            reason: `Unreadable file — ${readErr?.message || 'failed to read document'}`
           });
+          continue;
+        }
 
-          const data = await res.json();
-          if (res.ok) {
-            const candId = `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-            const uploadedResumeUrl = await uploadResumeToTeamStorage(teamId, candId, file);
-            parsedResults.push({
-              id: candId,
-              full_name: data.full_name || file.name.replace(/\.[^/.]+$/, ''),
-              email: data.email || null,
-              phone: data.phone || null,
-              linkedin: data.linkedin || null,
-              city: data.city || null,
-              state: data.state || null,
-              country: data.country || 'India',
-              department: data.department || 'IT',
-              job_title: data.job_title || null,
-              seniority: data.seniority || 'Mid',
-              total_experience_years: data.total_experience_years !== undefined ? data.total_experience_years : null,
-              current_employer: data.current_employer || null,
-              skills: Array.isArray(data.skills) ? data.skills : [],
-              tools: Array.isArray(data.tools) ? data.tools : [],
-              certifications: Array.isArray(data.certifications) ? data.certifications : [],
-              highest_education: data.highest_education || null,
-              university: data.university || null,
-              languages: Array.isArray(data.languages) ? data.languages : [],
-              notice_period: data.notice_period || null,
-              expected_salary: data.expected_salary || null,
-              summary: data.summary || null,
-              confidence: typeof data.confidence === 'number' ? data.confidence : 80,
-              missing_fields: Array.isArray(data.missing_fields) ? data.missing_fields : [],
-              parsed_at: new Date().toISOString(),
-              original_filename: file.name,
-              ...(uploadedResumeUrl ? { resume_url: uploadedResumeUrl } : {}),
-              status: 'New',
-              notes: '',
-              tags: []
+        // 3. Call /api/parse-resume with up to 4 retries (5s, 10s, 20s, 40s) on 429 or 503
+        let parsedData: any = null;
+        let failureReason: string | null = null;
+
+        for (let attempt = 0; attempt <= BULK_BACKOFF_SECONDS.length; attempt++) {
+          try {
+            const res = await fetch('/api/parse-resume', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bodyData)
             });
+
+            let data: any = null;
+            let jsonParseFailed = false;
+            try {
+              data = await res.json();
+            } catch {
+              jsonParseFailed = true;
+            }
+
+            if (res.status === 429 || res.status === 503) {
+              const statusLabel = res.status === 429 ? 'Rate limit (429)' : 'Service unavailable (503)';
+              if (attempt < BULK_BACKOFF_SECONDS.length) {
+                const backoffSec = BULK_BACKOFF_SECONDS[attempt];
+                updateRow(row.id, {
+                  status: 'processing',
+                  reason: `${statusLabel} — retrying in ${backoffSec}s (retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length})`
+                });
+                await waitWithCountdown(
+                  backoffSec,
+                  `${statusLabel} on ${file.name} — retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length} in`
+                );
+                updateRow(row.id, {
+                  status: 'processing',
+                  reason: `Retrying parse (attempt ${attempt + 2})...`
+                });
+                continue;
+              }
+              failureReason = `${statusLabel} — exceeded ${BULK_BACKOFF_SECONDS.length} retries`;
+              break;
+            }
+
+            if (res.status === 413 || data?.errorCode === 'file_too_large') {
+              failureReason = data?.error || 'File too large (max 10 MB)';
+              break;
+            }
+
+            if (jsonParseFailed) {
+              failureReason = res.ok
+                ? 'Invalid JSON returned by parser'
+                : `Invalid JSON response (HTTP ${res.status})`;
+              break;
+            }
+
+            if (!res.ok) {
+              if (data?.errorCode === 'invalid_json') {
+                failureReason = 'Invalid JSON returned by parser';
+              } else if (data?.errorCode === 'unreadable_file') {
+                failureReason = data?.error || 'Unreadable file';
+              } else if (data?.errorCode === 'rate_limit') {
+                failureReason = 'Rate limit (429)';
+              } else if (data?.errorCode === 'service_unavailable') {
+                failureReason = 'Service unavailable (503)';
+              } else {
+                failureReason = data?.error || `Parse failed (HTTP ${res.status})`;
+              }
+              break;
+            }
+
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+              failureReason = 'Invalid JSON structure returned by parser';
+              break;
+            }
+
+            parsedData = data;
+            break;
+          } catch (netErr: any) {
+            if (attempt < BULK_BACKOFF_SECONDS.length) {
+              const backoffSec = BULK_BACKOFF_SECONDS[attempt];
+              updateRow(row.id, {
+                status: 'processing',
+                reason: `Network error — retrying in ${backoffSec}s (retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length})`
+              });
+              await waitWithCountdown(
+                backoffSec,
+                `Network error on ${file.name} — retry ${attempt + 1}/${BULK_BACKOFF_SECONDS.length} in`
+              );
+              continue;
+            }
+            failureReason = `Network error — ${netErr?.message || 'request failed'}`;
+            break;
           }
-        } catch (err) {
-          console.error(`Error parsing ${file.name}:`, err);
+        }
+
+        if (!parsedData) {
+          failedCount += 1;
+          updateRow(row.id, {
+            status: 'failed',
+            reason: failureReason || 'Failed to parse resume'
+          });
+          continue;
+        }
+
+        // 4. Duplicate email check -> mark "Duplicate skipped"
+        const normalizedEmail =
+          typeof parsedData.email === 'string' && parsedData.email.trim()
+            ? parsedData.email.trim().toLowerCase()
+            : null;
+        const fallbackName = file.name.replace(/\.[^/.]+$/, '').replace(/[_\-]+/g, ' ').trim();
+        const candidateDisplayName = parsedData.full_name || fallbackName || 'Unnamed Candidate';
+
+        if (normalizedEmail && knownEmails.has(normalizedEmail)) {
+          duplicateCount += 1;
+          updateRow(row.id, {
+            status: 'duplicate',
+            candidateName: candidateDisplayName,
+            candidateEmail: normalizedEmail,
+            reason: `Existing candidate with ${normalizedEmail}`
+          });
+          continue;
+        }
+
+        // 5. Save non-duplicate candidate to vault
+        try {
+          const candId = `cand-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+          const uploadedResumeUrl = await uploadResumeToTeamStorage(teamId, candId, file);
+          const candidate: Candidate = {
+            id: candId,
+            full_name: candidateDisplayName,
+            email: parsedData.email ? String(parsedData.email).trim() : null,
+            phone: parsedData.phone || null,
+            linkedin: parsedData.linkedin || null,
+            city: parsedData.city || null,
+            state: parsedData.state || null,
+            country: parsedData.country || 'India',
+            department: parsedData.department || 'IT',
+            job_title: parsedData.job_title || null,
+            seniority: parsedData.seniority || 'Mid',
+            total_experience_years: parsedData.total_experience_years !== undefined ? parsedData.total_experience_years : null,
+            current_employer: parsedData.current_employer || null,
+            skills: Array.isArray(parsedData.skills) ? parsedData.skills : [],
+            tools: Array.isArray(parsedData.tools) ? parsedData.tools : [],
+            certifications: Array.isArray(parsedData.certifications) ? parsedData.certifications : [],
+            highest_education: parsedData.highest_education || null,
+            university: parsedData.university || null,
+            languages: Array.isArray(parsedData.languages) ? parsedData.languages : [],
+            notice_period: parsedData.notice_period || null,
+            availability: parsedData.availability || getEffectiveAvailability({ availability: null, notice_period: parsedData.notice_period || null }),
+            expected_salary: parsedData.expected_salary || null,
+            summary: parsedData.summary || null,
+            confidence: typeof parsedData.confidence === 'number' ? parsedData.confidence : 80,
+            missing_fields: Array.isArray(parsedData.missing_fields) ? parsedData.missing_fields : [],
+            parsed_at: new Date().toISOString(),
+            original_filename: file.name,
+            ...(uploadedResumeUrl ? { resume_url: uploadedResumeUrl } : {}),
+            status: 'New',
+            notes: '',
+            tags: []
+          };
+
+          await onCandidateImported(candidate);
+          if (normalizedEmail) {
+            knownEmails.add(normalizedEmail);
+          }
+          importedCount += 1;
+          updateRow(row.id, {
+            status: 'imported',
+            candidateName: candidate.full_name,
+            candidateEmail: candidate.email,
+            reason: 'Imported to vault'
+          });
+        } catch (saveErr: any) {
+          failedCount += 1;
+          updateRow(row.id, {
+            status: 'failed',
+            candidateName: candidateDisplayName,
+            candidateEmail: normalizedEmail,
+            reason: `Database save failed — ${saveErr?.message || 'could not save candidate'}`
+          });
         }
       }
 
-      if (parsedResults.length > 0) {
-        await onCandidatesAdded(parsedResults);
-      } else {
-        throw new Error('No resumes could be successfully parsed.');
-      }
+      onBatchFinished({
+        imported: importedCount,
+        duplicates: duplicateCount,
+        failed: failedCount
+      });
     } catch (err: any) {
-      console.error(err);
       setError(err.message || 'Error during bulk upload.');
     } finally {
+      setStatusHint(null);
       setUploading(false);
     }
   };
 
+  const handleBulkUpload = () => {
+    const runnable = results.filter((r) => r.status === 'pending' || r.status === 'failed');
+    runQueue(runnable.length > 0 ? runnable : results);
+  };
+
+  const handleRetryFailed = () => {
+    const failedRows = results.filter((r) => r.status === 'failed');
+    if (failedRows.length > 0) {
+      runQueue(failedRows);
+    }
+  };
+
+  const importedTotal = results.filter((r) => r.status === 'imported').length;
+  const duplicateTotal = results.filter((r) => r.status === 'duplicate').length;
+  const failedTotal = results.filter((r) => r.status === 'failed').length;
+  const pendingTotal = results.filter((r) => r.status === 'pending' || r.status === 'processing').length;
+  const progressPercent = progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0;
+
   return (
-    <div className="max-w-3xl mx-auto space-y-6 animate-fade-in">
+    <div className="max-w-4xl mx-auto space-y-6 animate-fade-in">
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-xs space-y-6">
-        <div>
-          <h3 className="text-xl font-bold text-slate-950 dark:text-white">Bulk Resume Upload & Parsing</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Select multiple resume files (PDF, DOCX) to batch parse and import into your shared team vault.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="text-xl font-bold text-slate-950 dark:text-white">Bulk Resume Upload & Parsing</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Files are queued one at a time (max 10 MB per file) with automatic rate-limit retries and duplicate email skipping.
+            </p>
+          </div>
+          {importedTotal > 0 && !uploading && (
+            <button
+              type="button"
+              onClick={onViewVault}
+              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 transition-all flex items-center space-x-1.5 self-start sm:self-auto"
+            >
+              <span>View Candidate Vault</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {error && (
@@ -3257,23 +3608,24 @@ function BulkUploadView({ teamId, onCandidatesAdded }: { teamId: string | null; 
           <input
             type="file"
             multiple
-            accept=".pdf,.docx,.txt"
+            accept=".pdf,.docx,.txt,.png,.jpg,.jpeg"
             onChange={handleFilesChange}
+            disabled={uploading}
             className="hidden"
             id="bulk-files-input"
           />
-          <label htmlFor="bulk-files-input" className="cursor-pointer flex flex-col items-center space-y-3">
+          <label htmlFor="bulk-files-input" className={`${uploading ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} flex flex-col items-center space-y-3`}>
             <div className="w-14 h-14 rounded-2xl bg-blue-100 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-xs">
               <UploadCloud className="w-7 h-7" />
             </div>
             <div>
               <span className="text-sm font-bold text-slate-950 dark:text-white">Select multiple resume files</span>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF and DOCX batch supported</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">PDF, DOCX, TXT, or image files (max 10 MB each)</p>
             </div>
-            {files.length > 0 && (
+            {results.length > 0 && (
               <span className="inline-flex items-center px-3 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-full text-xs font-semibold">
                 <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5" />
-                {files.length} resume files selected
+                {results.length} resume {results.length === 1 ? 'file' : 'files'} selected
               </span>
             )}
           </label>
@@ -3281,25 +3633,148 @@ function BulkUploadView({ teamId, onCandidatesAdded }: { teamId: string | null; 
 
         {uploading && (
           <div className="space-y-2 bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-            <div className="flex justify-between text-xs font-bold text-slate-700 dark:text-slate-300">
-              <span>Parsing resume {progress.current} of {progress.total}...</span>
-              <span>{Math.round((progress.current / progress.total) * 100)}%</span>
+            <div className="flex flex-wrap justify-between items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300">
+              <span>Processing {progress.current} of {progress.total}</span>
+              <span>{progressPercent}%</span>
             </div>
             <div className="w-full h-2.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-              <div className="h-full bg-blue-600 transition-all duration-300" style={{ width: `${(progress.current / progress.total) * 100}%` }}></div>
+              <div className="h-full bg-blue-600 transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
             </div>
+            {statusHint && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">{statusHint}</p>
+            )}
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={uploading || files.length === 0}
-          onClick={handleBulkUpload}
-          className="w-full py-3.5 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center justify-center space-x-2 text-sm disabled:opacity-50"
-        >
-          {uploading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-          <span>{uploading ? `Parsing ${progress.current}/${progress.total} Resumes...` : `Batch Parse & Import ${files.length} Resumes`}</span>
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            disabled={uploading || results.length === 0 || (pendingTotal === 0 && failedTotal === 0)}
+            onClick={handleBulkUpload}
+            className="flex-1 py-3.5 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-500/25 hover:bg-blue-700 transition-all flex items-center justify-center space-x-2 text-sm disabled:opacity-50"
+          >
+            {uploading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>
+              {uploading
+                ? `Processing ${progress.current} of ${progress.total}...`
+                : `Batch Parse & Import ${pendingTotal > 0 ? pendingTotal : results.length} Resumes`}
+            </span>
+          </button>
+
+          {failedTotal > 0 && !uploading && (
+            <button
+              type="button"
+              onClick={handleRetryFailed}
+              className="px-5 py-3.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-md transition-all flex items-center justify-center space-x-2 text-sm"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Retry failed files ({failedTotal})</span>
+            </button>
+          )}
+        </div>
+
+        {results.length > 0 && (
+          <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white">Upload Results</h4>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                <span className="px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+                  Imported: {importedTotal}
+                </span>
+                <span className="px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+                  Duplicate skipped: {duplicateTotal}
+                </span>
+                <span className="px-2.5 py-1 rounded-md bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300">
+                  Failed: {failedTotal}
+                </span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-2.5 px-3 font-bold">File</th>
+                    <th className="py-2.5 px-3 font-bold">Candidate</th>
+                    <th className="py-2.5 px-3 font-bold">Status</th>
+                    <th className="py-2.5 px-3 font-bold">Details / Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {results.map((row) => (
+                    <tr key={row.id} className="bg-white dark:bg-slate-900/60">
+                      <td className="py-2.5 px-3">
+                        <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[200px]" title={row.file.name}>
+                          {row.file.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatFileSize(row.file.size)}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {row.candidateName ? (
+                          <div>
+                            <div className="font-semibold text-slate-900 dark:text-white">{row.candidateName}</div>
+                            {row.candidateEmail && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{row.candidateEmail}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {row.status === 'imported' && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Imported</span>
+                          </span>
+                        )}
+                        {row.status === 'duplicate' && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Duplicate skipped</span>
+                          </span>
+                        )}
+                        {row.status === 'failed' && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 font-bold">
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Failed</span>
+                          </span>
+                        )}
+                        {row.status === 'processing' && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            <span>Processing</span>
+                          </span>
+                        )}
+                        {row.status === 'pending' && (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Queued</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={
+                            row.status === 'failed'
+                              ? 'text-red-600 dark:text-red-400 font-medium'
+                              : row.status === 'duplicate'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-slate-600 dark:text-slate-400'
+                          }
+                        >
+                          {row.reason || '—'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

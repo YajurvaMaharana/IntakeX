@@ -9,8 +9,26 @@ async function startServer() {
   const app = express();
   const port = process.env.PORT || 3000;
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.json({ limit: '25mb' }));
+  app.use(express.urlencoded({ limit: '25mb', extended: true }));
+
+  app.use((err: any, _req: any, res: any, next: any) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      return res.status(413).json({
+        error: 'File too large (max 10 MB).',
+        errorCode: 'file_too_large'
+      });
+    }
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({
+        error: 'Invalid JSON request payload.',
+        errorCode: 'invalid_json'
+      });
+    }
+    return next(err);
+  });
+
+  const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
   const apiKey = process.env.GEMINI_API_KEY;
   const ai = apiKey
@@ -24,11 +42,103 @@ async function startServer() {
       })
     : null;
 
+  const isRateLimitError = (err: any): boolean => {
+    const status = err?.status ?? err?.code ?? err?.error?.code;
+    const msg = String(err?.message || '');
+    return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
+  };
+
+  const isServiceUnavailableError = (err: any): boolean => {
+    const status = err?.status ?? err?.code ?? err?.error?.code;
+    const msg = String(err?.message || '');
+    return status === 503 || msg.includes('503') || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('overloaded');
+  };
+
+  const isUnreadableDocumentError = (err: any): boolean => {
+    const status = err?.status ?? err?.code ?? err?.error?.code;
+    const msg = String(err?.message || '').toLowerCase();
+    return (
+      status === 400 ||
+      msg.includes('invalid_argument') ||
+      msg.includes('unable to process') ||
+      msg.includes('no pages') ||
+      msg.includes('unsupported mime') ||
+      msg.includes('corrupt') ||
+      msg.includes('could not decode')
+    );
+  };
+
+  const extractRetryAfterSeconds = (err: any): number => {
+    const msg = String(err?.message || '');
+    const retryInMatch = msg.match(/retry in\s+([\d.]+)s/i);
+    if (retryInMatch) {
+      const secs = Math.ceil(parseFloat(retryInMatch[1]));
+      if (Number.isFinite(secs) && secs > 0) return Math.min(65, Math.max(2, secs));
+    }
+    const retryDelayMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+    if (retryDelayMatch) {
+      const secs = parseInt(retryDelayMatch[1], 10);
+      if (Number.isFinite(secs) && secs > 0) return Math.min(65, Math.max(2, secs));
+    }
+    return 15;
+  };
+
+  const generateWithFallback = async (
+    models: string[],
+    contents: any,
+    baseConfig: Record<string, any>
+  ) => {
+    let lastRetryableErr: any = null;
+    for (const model of models) {
+      try {
+        const config = { ...baseConfig };
+        if (model === 'gemini-4-hydrogen') {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        } else {
+          delete config.thinkingConfig;
+        }
+        return await ai!.models.generateContent({
+          model,
+          contents,
+          config,
+        });
+      } catch (err: any) {
+        if (isRateLimitError(err) || isServiceUnavailableError(err)) {
+          lastRetryableErr = err;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastRetryableErr;
+  };
+
   app.post('/api/parse-resume', async (req, res) => {
     try {
       const { resumeText, fileBase64, mimeType } = req.body;
       if (!resumeText && (!fileBase64 || !mimeType)) {
-        return res.status(400).json({ error: 'resumeText or fileBase64 with mimeType is required.' });
+        return res.status(400).json({
+          error: 'Unreadable file — missing resume content.',
+          errorCode: 'unreadable_file'
+        });
+      }
+
+      if (typeof fileBase64 === 'string') {
+        const padding = fileBase64.endsWith('==') ? 2 : fileBase64.endsWith('=') ? 1 : 0;
+        const approxBytes = Math.floor((fileBase64.length * 3) / 4) - padding;
+        if (approxBytes > MAX_FILE_BYTES) {
+          return res.status(413).json({
+            error: `File too large (${(approxBytes / (1024 * 1024)).toFixed(1)} MB — max 10 MB).`,
+            errorCode: 'file_too_large'
+          });
+        }
+      }
+
+      if (typeof resumeText === 'string' && Buffer.byteLength(resumeText, 'utf8') > MAX_FILE_BYTES) {
+        return res.status(413).json({
+          error: 'File too large (max 10 MB).',
+          errorCode: 'file_too_large'
+        });
       }
 
       if (!ai) {
@@ -96,62 +206,144 @@ OUTPUT JSON SCHEMA:
         ];
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const response = await generateWithFallback(
+        ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
         contents,
-        config: {
+        {
           responseMimeType: 'application/json',
           responseSchema: {
-            type: 'OBJECT',
+            type: Type.OBJECT,
             properties: {
-              full_name: { type: 'STRING', nullable: true },
-              email: { type: 'STRING', nullable: true },
-              phone: { type: 'STRING', nullable: true },
-              linkedin: { type: 'STRING', nullable: true },
-              city: { type: 'STRING', nullable: true },
-              state: { type: 'STRING', nullable: true },
-              country: { type: 'STRING', nullable: true },
-              department: { type: 'STRING', enum: ["HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other"], nullable: true },
-              job_title: { type: 'STRING', nullable: true },
-              seniority: { type: 'STRING', enum: ["Fresher", "Junior", "Mid", "Senior", "Manager", "Director"], nullable: true },
-              total_experience_years: { type: 'NUMBER', nullable: true },
-              current_employer: { type: 'STRING', nullable: true },
-              skills: { type: 'ARRAY', items: { type: 'STRING' } },
-              tools: { type: 'ARRAY', items: { type: 'STRING' } },
-              certifications: { type: 'ARRAY', items: { type: 'STRING' } },
-              highest_education: { type: 'STRING', nullable: true },
-              university: { type: 'STRING', nullable: true },
-              languages: { type: 'ARRAY', items: { type: 'STRING' } },
-              notice_period: { type: 'STRING', nullable: true },
-              availability: { type: 'STRING', enum: ["Immediately", "15 days", "30 days", "60+ days"], nullable: true },
-              expected_salary: { type: 'STRING', nullable: true },
-              summary: { type: 'STRING', nullable: true },
-              confidence: { type: 'NUMBER' },
-              missing_fields: { type: 'ARRAY', items: { type: 'STRING' } }
+              full_name: { type: Type.STRING, nullable: true },
+              email: { type: Type.STRING, nullable: true },
+              phone: { type: Type.STRING, nullable: true },
+              linkedin: { type: Type.STRING, nullable: true },
+              city: { type: Type.STRING, nullable: true },
+              state: { type: Type.STRING, nullable: true },
+              country: { type: Type.STRING, nullable: true },
+              department: { type: Type.STRING, enum: ["HR", "Accounts & Finance", "IT", "Sales", "Marketing", "Operations", "Admin", "Legal", "Engineering", "Customer Support", "Other"], nullable: true },
+              job_title: { type: Type.STRING, nullable: true },
+              seniority: { type: Type.STRING, enum: ["Fresher", "Junior", "Mid", "Senior", "Manager", "Director"], nullable: true },
+              total_experience_years: { type: Type.NUMBER, nullable: true },
+              current_employer: { type: Type.STRING, nullable: true },
+              skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+              tools: { type: Type.ARRAY, items: { type: Type.STRING } },
+              certifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+              highest_education: { type: Type.STRING, nullable: true },
+              university: { type: Type.STRING, nullable: true },
+              languages: { type: Type.ARRAY, items: { type: Type.STRING } },
+              notice_period: { type: Type.STRING, nullable: true },
+              availability: { type: Type.STRING, enum: ["Immediately", "15 days", "30 days", "60+ days"], nullable: true },
+              expected_salary: { type: Type.STRING, nullable: true },
+              summary: { type: Type.STRING, nullable: true },
+              confidence: { type: Type.NUMBER },
+              missing_fields: { type: Type.ARRAY, items: { type: Type.STRING } }
             },
             required: ["confidence", "skills", "tools", "certifications", "languages", "missing_fields"]
           },
           temperature: 0.1,
         }
-      });
+      );
 
       const textResponse = response.text;
       if (!textResponse) {
-        throw new Error('Empty response from Gemini API');
+        return res.status(422).json({
+          error: 'Invalid JSON — empty response from parser.',
+          errorCode: 'invalid_json'
+        });
       }
 
-      const parsedData = JSON.parse(textResponse);
+      let parsedData: any;
+      try {
+        const cleanedJson = textResponse
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsedData = JSON.parse(cleanedJson);
+      } catch {
+        return res.status(422).json({
+          error: 'Invalid JSON returned by parser.',
+          errorCode: 'invalid_json'
+        });
+      }
 
-      // Rule 6 check: If full_name is null or looks like garbage (starts with "%PDF" or contains no letters)
-      if (!parsedData.full_name || parsedData.full_name.startsWith('%PDF') || !/[a-zA-Z]/.test(parsedData.full_name)) {
-        throw new Error('Invalid resume: unreadable or garbage full_name extracted');
+      if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
+        return res.status(422).json({
+          error: 'Invalid JSON structure returned by parser.',
+          errorCode: 'invalid_json'
+        });
+      }
+
+      // Sanitize full_name if it looks like raw PDF/binary garbage or has no readable letters
+      const rawName = typeof parsedData.full_name === 'string' ? parsedData.full_name.trim() : '';
+      const isGarbageName =
+        !rawName ||
+        rawName.startsWith('%PDF') ||
+        /^[\d\W_]+$/.test(rawName) ||
+        !/\p{L}/u.test(rawName) ||
+        /[\x00-\x08\x0E-\x1F]/.test(rawName);
+
+      if (isGarbageName) {
+        parsedData.full_name = null;
+        if (!Array.isArray(parsedData.missing_fields)) {
+          parsedData.missing_fields = [];
+        }
+        if (!parsedData.missing_fields.includes('full_name')) {
+          parsedData.missing_fields.push('full_name');
+        }
+      } else {
+        parsedData.full_name = rawName;
+      }
+
+      // Check whether ANY meaningful candidate data was extracted from the document
+      const hasUsableData = Boolean(
+        parsedData.full_name ||
+        parsedData.email ||
+        parsedData.phone ||
+        parsedData.job_title ||
+        parsedData.current_employer ||
+        parsedData.highest_education ||
+        parsedData.summary ||
+        (Array.isArray(parsedData.skills) && parsedData.skills.length > 0) ||
+        (Array.isArray(parsedData.tools) && parsedData.tools.length > 0)
+      );
+
+      if (!hasUsableData) {
+        return res.status(422).json({
+          error: 'Unreadable file — could not extract candidate details.',
+          errorCode: 'unreadable_file'
+        });
       }
 
       return res.json(parsedData);
 
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfterSeconds = extractRetryAfterSeconds(err);
+        return res.status(429).json({
+          error: `Rate limit exceeded (429). Retry in ${retryAfterSeconds}s.`,
+          errorCode: 'rate_limit',
+          retryAfterSeconds
+        });
+      }
+      if (isServiceUnavailableError(err)) {
+        return res.status(503).json({
+          error: 'Service temporarily unavailable (503).',
+          errorCode: 'service_unavailable'
+        });
+      }
+      if (isUnreadableDocumentError(err)) {
+        return res.status(422).json({
+          error: 'Unreadable file — unsupported or corrupted document.',
+          errorCode: 'unreadable_file'
+        });
+      }
       console.error('Error parsing resume:', err);
-      return res.status(500).json({ error: err.message || 'Failed to parse resume' });
+      return res.status(500).json({
+        error: err.message || 'Failed to parse resume',
+        errorCode: 'parse_error'
+      });
     }
   });
 
@@ -189,14 +381,14 @@ ${JSON.stringify(candidates.map((c: any) => ({
 })))}
 `;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: prompt,
-        config: {
+      const response = await generateWithFallback(
+        ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+        prompt,
+        {
           responseMimeType: 'application/json',
           temperature: 0.2,
         }
-      });
+      );
 
       const textResponse = response.text;
       if (!textResponse) {
@@ -207,6 +399,13 @@ ${JSON.stringify(candidates.map((c: any) => ({
       return res.json(matches);
 
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfterSeconds = extractRetryAfterSeconds(err);
+        return res.status(429).json({
+          error: `Rate limit reached. Please retry in ${retryAfterSeconds}s.`,
+          retryAfterSeconds
+        });
+      }
       console.error('Error matching job:', err);
       return res.status(500).json({ error: err.message || 'Failed to match job description' });
     }
@@ -237,12 +436,11 @@ Rules:
 - tag: if the user mentions one of the existing tags (${tagsList || 'Urgent, Walk-in, Referral'}), return that exact tag; otherwise null.
 - explanation: a concise 1-sentence summary of the filters applied.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Parse this candidate search query into filters:\n"${query.trim()}"`,
-        config: {
+      const response = await generateWithFallback(
+        ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+        `Parse this candidate search query into filters:\n"${query.trim()}"`,
+        {
           systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -281,7 +479,7 @@ Rules:
             required: ['keywords', 'explanation']
           }
         }
-      });
+      );
 
       const textResponse = response.text;
       if (!textResponse) {
@@ -291,6 +489,13 @@ Rules:
       const parsedFilters = JSON.parse(textResponse);
       return res.json(parsedFilters);
     } catch (err: any) {
+      if (isRateLimitError(err)) {
+        const retryAfterSeconds = extractRetryAfterSeconds(err);
+        return res.status(429).json({
+          error: `Rate limit reached. Please retry in ${retryAfterSeconds}s.`,
+          retryAfterSeconds
+        });
+      }
       console.error('Error parsing natural language search:', err);
       return res.status(500).json({ error: err.message || 'Failed to run natural-language search' });
     }
